@@ -10,7 +10,24 @@
 //   1) The KSP plugin is switched on (first block below).
 //   2) Room = the database library (SQLite) for chats and messages.
 //   3) DataStore = a small saved key/value store for the settings.
-// Nothing else in this file was changed.
+//
+// PLAY STORE changes (marked "PLAY"): three things, all for Google Play.
+//   1) compileSdk and targetSdk are 36 now (was 35). Google Play requires
+//      new apps and updates to target Android 16 (API 36).
+//   2) 16 KB MEMORY PAGES. Google Play rejects apps with native code
+//      (our C++ libraries) that are not built for 16 KB pages. With the
+//      NDK 27 we use, this needs the CMake flag
+//      -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON (added below).
+//   3) RELEASE SIGNING. Google Play wants a SIGNED release file. The
+//      signing key is NOT stored in this repo (anybody could read it).
+//      It is read from four environment variables that the GitHub
+//      workflow will set from GitHub "Secrets" (added in a later step):
+//         HAVEN_KEYSTORE_PATH      path of the keystore file
+//         HAVEN_KEYSTORE_PASSWORD  password of the keystore
+//         HAVEN_KEY_ALIAS          name of the key inside it
+//         HAVEN_KEY_PASSWORD       password of the key
+//      If these variables are missing (like today's debug build on GitHub)
+//      nothing changes: the debug APK builds exactly as before.
 // =====================================================================
 
 plugins {
@@ -20,6 +37,20 @@ plugins {
     id("com.google.devtools.ksp")                 // PHASE 3: lets Room write database code
 }
 
+// PLAY: the four signing settings, read from the environment.
+// System.getenv("NAME") gives the value, or null when it is not set.
+val havenKeystorePath: String? = System.getenv("HAVEN_KEYSTORE_PATH")
+val havenKeystorePassword: String? = System.getenv("HAVEN_KEYSTORE_PASSWORD")
+val havenKeyAlias: String? = System.getenv("HAVEN_KEY_ALIAS")
+val havenKeyPassword: String? = System.getenv("HAVEN_KEY_PASSWORD")
+
+// PLAY: true only when ALL four are set. Then release signing is switched on.
+val havenCanSign: Boolean =
+    !havenKeystorePath.isNullOrBlank() &&
+    !havenKeystorePassword.isNullOrBlank() &&
+    !havenKeyAlias.isNullOrBlank() &&
+    !havenKeyPassword.isNullOrBlank()
+
 android {
     // "namespace" = the code package. Our Kotlin files use this name.
     // The C++ function names (Java_com_haven_chat_...) depend on it too,
@@ -27,7 +58,8 @@ android {
     namespace = "com.haven.chat"
 
     // Android version we compile against (newest tools).
-    compileSdk = 35
+    // PLAY: 35 -> 36.
+    compileSdk = 36
 
     // PHASE 2: the NDK (C++ compiler for Android). The workflow installs
     // exactly this version, so both places must say the same number.
@@ -41,9 +73,12 @@ android {
         // Oldest Android the app supports (Android 8.0).
         minSdk = 26
         // Android version the app is tested for.
-        targetSdk = 35
+        // PLAY: 35 -> 36 (Google Play requires 36 or higher).
+        targetSdk = 36
 
         // Version shown to the user, and a counter that must go up.
+        // (Every file uploaded to Google Play needs a higher versionCode
+        // than the one before.)
         versionCode = 2
         versionName = "0.2.0"
 
@@ -58,6 +93,11 @@ android {
                 // Release is essential: a Debug build of llama.cpp is very slow.
                 arguments += "-DCMAKE_BUILD_TYPE=Release"
                 arguments += "-DANDROID_STL=c++_shared"
+
+                // PLAY: build every C++ library for 16 KB memory pages
+                // (Google Play rule). Needed with NDK 27; newer NDKs do it
+                // by default.
+                arguments += "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON"
 
                 // llama.cpp: shared libraries, CPU only.
                 arguments += "-DBUILD_SHARED_LIBS=ON"
@@ -92,10 +132,38 @@ android {
         }
     }
 
+    // PLAY: the signing recipe called "release". It is filled in ONLY when
+    // all four environment variables exist (see the top of this file).
+    signingConfigs {
+        create("release") {
+            if (havenCanSign) {
+                storeFile = file(havenKeystorePath!!)
+                storePassword = havenKeystorePassword
+                keyAlias = havenKeyAlias
+                keyPassword = havenKeyPassword
+            }
+        }
+    }
+
     buildTypes {
-        // We only build "debug" APKs (easy install, no signing key needed).
+        // The debug build (easy install, no signing key needed) is built
+        // as before.
         release {
+            // No code shrinking: our C++ code calls Kotlin by NAME (JNI),
+            // and shrinking could rename those names and break the app.
             isMinifyEnabled = false
+
+            // PLAY: sign the release build, but only when the key exists.
+            if (havenCanSign) {
+                signingConfig = signingConfigs.getByName("release")
+            }
+
+            // PLAY: put a small "symbol table" for the C++ libraries into
+            // the release bundle. Google Play then shows readable names in
+            // crash reports, and the "no debug symbols" warning goes away.
+            ndk {
+                debugSymbolLevel = "SYMBOL_TABLE"
+            }
         }
     }
 
