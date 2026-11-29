@@ -7,6 +7,16 @@
 #
 # PHASE 2 changes: the build now also compiles llama.cpp (C++), so it
 # needs (1) the llama.cpp source and (2) the Android NDK + CMake.
+#
+# PLAY STORE CHANGES (marked "PLAY"):
+#   1) Gradle 8.10.2 -> 8.11.1. The new Android plugin (AGP 8.9.1, set in
+#      the root build.gradle.kts) needs Gradle 8.11.1 or newer.
+#   2) Step 5 now also installs the Android API 36 platform and the
+#      build tools 35.0.0. Google Play wants apps built for API 36, and
+#      the plugin needs those build tools.
+#   Nothing else changed. This file still builds the DEBUG apk. The signed
+#   release bundle (.aab) for the Play Store is added in a later step,
+#   after the signing settings exist in app/build.gradle.kts.
 # =====================================================================
 
 name: Build APK
@@ -40,7 +50,7 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      # Step 3 (NEW): download llama.cpp into third_party/llama.cpp.
+      # Step 3: download llama.cpp into third_party/llama.cpp.
       # We do NOT store llama.cpp in our repo (it is huge). CMakeLists.txt
       # looks for it exactly in this folder.
       - name: Get llama.cpp (pinned release)
@@ -48,21 +58,23 @@ jobs:
 
       # Step 4: install Gradle. We install it here, so our repo does not
       # need the gradle wrapper files (which are hard to make on a phone).
-      # Version 8.10.2 works with the Android plugin 8.7.3 in build.gradle.kts.
+      # PLAY: version 8.11.1 (was 8.10.2). It works with the Android plugin
+      # 8.9.1 in build.gradle.kts.
       - name: Install Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: "8.10.2"
+          gradle-version: "8.11.1"
 
-      # Step 5 (NEW): install the Android NDK (C++ compiler for Android)
-      # and CMake. The versions must match app/build.gradle.kts.
-      - name: Install Android NDK and CMake
+      # Step 5: install the Android NDK (C++ compiler for Android), CMake,
+      # and (PLAY) the API 36 platform and build tools 35.0.0.
+      # The NDK and CMake versions must match app/build.gradle.kts.
+      - name: Install Android NDK, CMake and SDK platform
         run: |
           SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           SDKM=$(ls "$SDK_ROOT"/cmdline-tools/*/bin/sdkmanager | head -n 1)
           echo "Using $SDKM (SDK root: $SDK_ROOT)"
           yes | "$SDKM" --sdk_root="$SDK_ROOT" --licenses > /dev/null || true
-          "$SDKM" --sdk_root="$SDK_ROOT" "ndk;27.2.12479018" "cmake;3.31.6"
+          "$SDKM" --sdk_root="$SDK_ROOT" "ndk;27.2.12479018" "cmake;3.31.6" "platforms;android-36" "build-tools;35.0.0"
 
       # Step 6: build the debug APK. If it fails, open this step in the
       # Actions log and copy the red error text to Claude.
