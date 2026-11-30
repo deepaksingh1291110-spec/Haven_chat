@@ -37,10 +37,33 @@
 //     - reload = false : only the embedder or reranker path changed. Nothing
 //                        has to be loaded (they are loaded only while a deep
 //                        search runs), and the chat model is left alone.
-//   saveSettings() is now just applySettings(newSettings, reload = true).
 //   Also new: loadModel() says so in plain words when NO model is chosen
 //   (a blank path), instead of the engine's "file not found:" with nothing
 //   after it.
+//
+// PARAMS CHANGES (marked "PARAMS"): INFERENCE PARAMETERS.
+//   1) samplingOf(settings, modelFacts): works out the numbers the engine
+//      really gets (EngineManager.Sampling), in this order:
+//        - "Use my own values" is ON  -> the user's numbers.
+//        - it is OFF and the model's GGUF file recommends values
+//          (temperature, top-k, top-p, min-p, repeat penalty) -> those.
+//          A value the file does not have falls back to the built-in one.
+//        - otherwise -> the built-in numbers (the old fixed ones).
+//      The stop sequence always comes from the user's setting. The settings
+//      screen uses the same function to SHOW the numbers in use.
+//   2) The sampling is given to the engine when the model is loaded, and
+//      AGAIN when the load is finished (then the facts of the GGUF file are
+//      known, so the model's recommended values can be used).
+//   3) NO MORE NEEDLESS RELOADS. Changing only things like temperature, the
+//      stop text, max reply length or the memory switches does NOT need the
+//      model to be read from storage again. saveSettings() now reloads the
+//      model only when it must:
+//        - the model file, context size, threads or system prompt changed,
+//        - or no model is loaded (not loaded, or an error),
+//        - or nothing at all changed (then the user tapped "Load Model" or
+//          "Save & Reload" on purpose, to load it again: as before).
+//      Otherwise the new sampling is handed to the engine at once (it waits
+//      until a running answer is done) and nothing is reloaded.
 // =====================================================================
 package com.haven.chat.ui.settings
 
@@ -95,6 +118,55 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         /** The system prompt with "{today}" replaced by today's date. */
         fun systemPromptOf(s: AppSettings): String =
             s.systemPrompt.replace("{today}", LocalDate.now().toString())
+
+        /**
+         * PARAMS: the numbers the engine really gets for these settings.
+         *   s      the settings
+         *   facts  EngineManager.modelInfo (the facts of the loaded model's
+         *          GGUF file; EMPTY when no model is loaded)
+         * Order: "Use my own values" ON -> the user's numbers. OFF -> the
+         * values the model file recommends (each one that is there), the
+         * built-in ones for the rest. The stop text is always the user's.
+         * The settings screen calls this too, to show the numbers in use.
+         */
+        fun samplingOf(s: AppSettings, facts: Map<String, String>): EngineManager.Sampling {
+            if (s.samplingCustom) {
+                return EngineManager.Sampling(
+                    temp = s.temperature,
+                    topK = s.topK,
+                    topP = s.topP,
+                    minP = s.minP,
+                    repeatPenalty = s.repeatPenalty,
+                    seed = s.seed,
+                    stopSequence = s.stopSequence
+                )
+            }
+            // The built-in numbers are the defaults of AppSettings.
+            val d = AppSettings()
+            return EngineManager.Sampling(
+                temp = facts["sampling.temp"]?.toFloatOrNull() ?: d.temperature,
+                // top-k may be written like "64" or "64.0" in the file.
+                topK = facts["sampling.top_k"]?.toFloatOrNull()?.toInt() ?: d.topK,
+                topP = facts["sampling.top_p"]?.toFloatOrNull() ?: d.topP,
+                minP = facts["sampling.min_p"]?.toFloatOrNull() ?: d.minP,
+                repeatPenalty = facts["sampling.penalty_repeat"]?.toFloatOrNull() ?: d.repeatPenalty,
+                seed = d.seed,
+                stopSequence = s.stopSequence
+            )
+        }
+
+        /**
+         * PARAMS: true when the model must be READ FROM STORAGE AGAIN for
+         * [new] to take effect. Only these settings need it: the model file,
+         * the context size, the threads and the system prompt. Everything
+         * else (sampling, stop text, max reply, switches) is just handed to
+         * the engine.
+         */
+        private fun needsReload(old: AppSettings, new: AppSettings): Boolean =
+            old.modelPath != new.modelPath ||
+            old.contextSize != new.contextSize ||
+            old.threads != new.threads ||
+            old.systemPrompt != new.systemPrompt
     }
 
     // PHASE 3: runs once when this ViewModel is created (app start).
@@ -113,9 +185,16 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     }
 
     // Called when the user taps "Save & Reload" (and by "Load Model").
-    // MODELS: the same as applySettings with reload = true.
+    // PARAMS: reloads the model only when it must (see the notes at the
+    // top): a changed model file / context / threads / system prompt, no
+    // model loaded, or NOTHING changed (the user wants a reload on purpose).
     fun saveSettings(newSettings: AppSettings) {
-        applySettings(newSettings, reload = true)
+        val old = settings
+        val reload =
+            newSettings == old ||
+            EngineManager.state != EngineManager.State.READY ||
+            needsReload(old, newSettings)
+        applySettings(newSettings, reload)
     }
 
     /**
@@ -124,6 +203,9 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
      *                   the model path, threads, context size... changed).
      *   reload = false  nothing is loaded (for example only the embedder or
      *                   reranker path changed).
+     * PARAMS: with reload = false the new sampling numbers and stop text are
+     * still handed to the engine (cheap; it waits until a running answer is
+     * done).
      * Used by saveSettings() and by the Model management screen.
      */
     fun applySettings(newSettings: AppSettings, reload: Boolean) {
@@ -141,8 +223,14 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             }
         }
 
-        // New threads / context size / prompt only count after a reload.
-        if (reload) loadModel()
+        if (reload) {
+            // New threads / context size / prompt only count after a reload.
+            // (loadModel() gives the engine the sampling.)
+            loadModel()
+        } else {
+            // PARAMS: no reload, but the sampling may have changed.
+            EngineManager.setSampling(samplingOf(newSettings, EngineManager.modelInfo))
+        }
     }
 
     // Called when the user taps "Load Model" (and by the status chip).
@@ -173,9 +261,18 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             contextSize = s.contextSize,
             threads = s.threads,
             systemPrompt = systemPromptOf(s),
-            thinking = s.thinkingEnabled      // PHASE 3: decides the reply reserve
+            thinking = s.thinkingEnabled,      // PHASE 3: decides the reply reserve
+            // PARAMS: the facts of the new model are not known yet, so start
+            // with the user's numbers or the built-in ones ...
+            sampling = samplingOf(s, emptyMap())
         ) { problem ->
             loadMessage = problem ?: ""
+            // PARAMS: ... and when the load worked, the facts are known now
+            // (EngineManager.modelInfo): hand the engine the final numbers,
+            // which may be the model's recommended ones.
+            if (problem == null) {
+                EngineManager.setSampling(samplingOf(settings, EngineManager.modelInfo))
+            }
         }
     }
 }

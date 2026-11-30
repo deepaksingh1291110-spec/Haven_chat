@@ -39,6 +39,38 @@
 //   Also changed: g_last_level is atomic now (the log callback can run on two
 //   threads), loadModel() and unload() throw away a pending prefetch, and the
 //   sampler/template setup moved into init_main_state() so finishMain() can use it.
+//
+// PARAMETERS CHANGE (marked "PARAMS"): SAMPLING SETTINGS + MODEL FACTS.
+//   Before, the way Gemma picks its next word was FIXED in the code
+//   (temperature 0.3, top-k 40, top-p 0.95). Now the app can change it:
+//     1) setSampling(temp, topK, topP, minP, repeatPenalty, seed)
+//        Stores the numbers and rebuilds the sampler at once (the model
+//        does NOT have to be loaded again). The numbers are kept in
+//        g_sp, so a model that is loaded later (or loaded again after a
+//        deep search) uses them too. The start values are the OLD fixed
+//        ones, so nothing changes until Kotlin calls setSampling().
+//          temp           0 = always the most likely word (no randomness);
+//                         higher = more varied answers
+//          topK           only the K most likely words are considered (0 = off)
+//          topP           only the most likely words that together make
+//                         this share of the probability (1.0 = off)
+//          minP           drops words that are far less likely than the best
+//                         one (0 = off)
+//          repeatPenalty  above 1.0 makes the model avoid repeating itself
+//                         (1.0 = off)
+//          seed           -1 = a different random choice every time; any
+//                         other number = a fixed start of the random choices
+//     2) setStopSequence(text): a text that ends the answer when Gemma
+//        writes it. The "Stop sequence" setting was saved before but never
+//        used. (Empty = none.)
+//     3) modelInfo(): facts that the GGUF file itself contains (name,
+//        architecture, the longest context it was trained for, size, and
+//        whether it has a chat template and a thinking mode). If the file
+//        also contains sampling values recommended by the model maker, they
+//        are included too. The app can use this to show or limit settings.
+//        Returns "" when no main model is loaded.
+//   Call setSampling(), setStopSequence() and modelInfo() from the one
+//   engine thread, and NOT while generate() is running.
 
 #include <android/log.h>
 #include <jni.h>
@@ -85,6 +117,25 @@ struct LastResult {
 };
 static LastResult g_last;
 static int                          g_n_ctx = 0;
+
+// PARAMS: how the next word is chosen. The start values are the OLD fixed
+// ones (temperature 0.3, top-k 40, top-p 0.95), so the app behaves exactly as
+// before until Kotlin calls setSampling(). It lives OUTSIDE the model on
+// purpose: unloading or reloading the model does not forget it.
+struct SamplingCfg {
+    float temp           = 0.3f;    // 0 = greedy (no randomness)
+    int   top_k          = 40;      // 0 = off
+    float top_p          = 0.95f;   // 1.0 = off
+    float min_p          = 0.0f;    // 0 = off
+    float repeat_penalty = 1.0f;    // 1.0 = off
+    int   repeat_last_n  = 64;      // how many last tokens the penalty looks at
+    int   seed           = -1;      // -1 = random every time
+};
+static SamplingCfg g_sp;
+
+// PARAMS: the user's stop text ("" = none). generate() ends the answer when
+// the text written so far ends with it.
+static std::string g_user_stop;
 
 // Last warnings/errors from llama.cpp, so the app can show them on screen.
 static std::mutex       g_log_mu;
@@ -217,6 +268,7 @@ static void reset_kv() {
 // Frees the model. The conversation (g_msgs) and the tools (g_tools) are KEPT, so Gemma can be
 // unloaded for a heavy memory search and loaded again without losing the chat.
 // (resetChat() starts a new conversation.)
+// PARAMS: the sampling numbers (g_sp) and the stop text are KEPT too.
 static void free_all() {
     if (g_smpl)  { llama_sampler_free(g_smpl); g_smpl = nullptr; }
     g_tmpls.reset();
@@ -227,16 +279,48 @@ static void free_all() {
     g_n_ctx = 0;
 }
 
+// PARAMS: builds a new sampler from the numbers in g_sp. A sampler is a chain
+// of steps. Every step narrows down or reshapes the list of possible next
+// words, and the last step picks one:
+//   1) repeat penalty  (only when it is above 1.0)
+//   2) top-k           keep the K most likely words
+//   3) top-p           keep the most likely words that make up P of the probability
+//   4) min-p           drop words far less likely than the best one
+//   5) temperature     flatten (high) or sharpen (low) the chances
+//   6) pick one at random by those chances ("dist")
+// With temperature 0 the chain is just "pick the most likely word" (greedy),
+// so top-k, top-p, min-p and the seed have no effect then.
+// The caller owns the result (llama_sampler_free).
+static llama_sampler * build_sampler() {
+    llama_sampler_chain_params sparams = llama_sampler_chain_default_params();
+    llama_sampler * s = llama_sampler_chain_init(sparams);
+
+    if (g_sp.repeat_penalty > 1.0001f) {
+        // (last n tokens, repeat penalty, frequency penalty, presence penalty)
+        llama_sampler_chain_add(s, llama_sampler_init_penalties(
+                g_sp.repeat_last_n, g_sp.repeat_penalty, 0.0f, 0.0f));
+    }
+
+    if (g_sp.temp <= 0.0f) {
+        llama_sampler_chain_add(s, llama_sampler_init_greedy());
+        return s;
+    }
+
+    if (g_sp.top_k > 0)        { llama_sampler_chain_add(s, llama_sampler_init_top_k(g_sp.top_k)); }
+    if (g_sp.top_p < 0.9999f)  { llama_sampler_chain_add(s, llama_sampler_init_top_p(g_sp.top_p, 1)); }
+    if (g_sp.min_p > 0.0f)     { llama_sampler_chain_add(s, llama_sampler_init_min_p(g_sp.min_p, 1)); }
+    llama_sampler_chain_add(s, llama_sampler_init_temp(g_sp.temp));
+    llama_sampler_chain_add(s, llama_sampler_init_dist(
+            g_sp.seed < 0 ? LLAMA_DEFAULT_SEED : (uint32_t) g_sp.seed));
+    return s;
+}
+
 // STEP 7: the sampler and the chat templates of the main model. Used by loadModel()
 // and by finishMain() (a main model that was loaded in the background). Needs
 // g_model to be set.
+// PARAMS: the sampler now comes from build_sampler() (the numbers in g_sp).
 static void init_main_state() {
-    llama_sampler_chain_params sparams = llama_sampler_chain_default_params();
-    g_smpl = llama_sampler_chain_init(sparams);
-    llama_sampler_chain_add(g_smpl, llama_sampler_init_top_k(40));
-    llama_sampler_chain_add(g_smpl, llama_sampler_init_top_p(0.95f, 1));
-    llama_sampler_chain_add(g_smpl, llama_sampler_init_temp(0.3f));
-    llama_sampler_chain_add(g_smpl, llama_sampler_init_dist(LLAMA_DEFAULT_SEED));
+    g_smpl = build_sampler();
 
     g_tmpls = common_chat_templates_init(g_model, "");
     g_cached.clear();
@@ -568,6 +652,107 @@ Java_com_haven_chat_LlamaBridge_resetChat(JNIEnv * env, jobject, jbyteArray jsys
 }
 
 // ---------------------------------------------------------------------------
+// PARAMS (NEW): sampling settings, stop text and model facts
+// ---------------------------------------------------------------------------
+
+// Sets how the next word is chosen (see the notes at the top and build_sampler()).
+// Works with or without a loaded model: the numbers are stored, and a loaded
+// model gets its new sampler at once (no reload needed).
+// Every number is forced into a sensible range, so a bad value cannot break
+// the engine.
+// Call it from the engine thread, NOT while generate() is running.
+JNIEXPORT void JNICALL
+Java_com_haven_chat_LlamaBridge_setSampling(JNIEnv *, jobject, jfloat temp, jint top_k,
+                                            jfloat top_p, jfloat min_p, jfloat repeat_penalty,
+                                            jint seed) {
+    g_sp.temp           = std::max(0.0f, std::min(5.0f, (float) temp));
+    g_sp.top_k          = std::max(0, std::min(1000, (int) top_k));
+    g_sp.top_p          = std::max(0.01f, std::min(1.0f, (float) top_p));
+    g_sp.min_p          = std::max(0.0f, std::min(1.0f, (float) min_p));
+    g_sp.repeat_penalty = std::max(1.0f, std::min(2.0f, (float) repeat_penalty));
+    g_sp.seed           = (int) seed < 0 ? -1 : (int) seed;
+
+    // A model is loaded: swap in the new sampler now.
+    if (g_smpl) {
+        llama_sampler_free(g_smpl);
+        g_smpl = build_sampler();
+    }
+    LOGI("sampling: temp %.2f, top_k %d, top_p %.2f, min_p %.2f, repeat %.2f, seed %d",
+         g_sp.temp, g_sp.top_k, g_sp.top_p, g_sp.min_p, g_sp.repeat_penalty, g_sp.seed);
+}
+
+// Sets the stop text (UTF-8 bytes, empty = none). generate() ends the answer
+// as soon as the text written so far ends with it, and the stop text itself
+// is cut off the final answer.
+JNIEXPORT void JNICALL
+Java_com_haven_chat_LlamaBridge_setStopSequence(JNIEnv * env, jobject, jbyteArray jstop) {
+    g_user_stop = bytes_to_std(env, jstop);
+}
+
+// One value from the GGUF file's metadata, or "" when the file does not have it.
+static std::string meta_str(const char * key) {
+    if (!g_model) { return ""; }
+    char buf[256];
+    const int32_t n = llama_model_meta_val_str(g_model, key, buf, sizeof(buf));
+    if (n < 0) { return ""; }
+    return std::string(buf);
+}
+
+// Facts about the loaded MAIN model, as text with one "key=value" per line.
+// Returns "" when no main model is loaded. Keys:
+//   name, arch               the model's own name and architecture
+//   n_ctx_train              the longest context the model was trained for
+//   n_params, size_bytes     number of weights, and size in memory
+//   has_template             1 = the file has a chat template, 0 = it has none
+//   thinking_template        1 = the template looks like it has a thinking
+//                            mode (it mentions enable_thinking, <think> or
+//                            <|channel>). This is a GUESS from the template text.
+//   sampling.temp, sampling.top_k, sampling.top_p, sampling.min_p,
+//   sampling.penalty_repeat  ONLY when the file contains sampling values
+//                            recommended by the model maker. Many files do not.
+// (Non-ASCII characters become '?': the text is for the app's logic, not for show.)
+JNIEXPORT jstring JNICALL
+Java_com_haven_chat_LlamaBridge_modelInfo(JNIEnv * env, jobject) {
+    if (!g_model) { return env->NewStringUTF(""); }
+
+    std::string out;
+    auto add = [&](const std::string & key, const std::string & value) {
+        out += key + "=" + value + "\n";
+    };
+
+    add("name", meta_str("general.name"));
+    add("arch", meta_str("general.architecture"));
+    add("n_ctx_train", std::to_string((long long) llama_model_n_ctx_train(g_model)));
+    add("n_params", std::to_string((unsigned long long) llama_model_n_params(g_model)));
+    add("size_bytes", std::to_string((unsigned long long) llama_model_size(g_model)));
+
+    const char * tmpl = llama_model_chat_template(g_model, nullptr);
+    add("has_template", tmpl != nullptr ? "1" : "0");
+    bool thinking = false;
+    if (tmpl != nullptr) {
+        const std::string t = tmpl;
+        thinking = t.find("enable_thinking") != std::string::npos ||
+                   t.find("<think>") != std::string::npos ||
+                   t.find("<|channel>") != std::string::npos;
+    }
+    add("thinking_template", thinking ? "1" : "0");
+
+    // Sampling values recommended by the model maker (only if the file has them).
+    const char * keys[][2] = {
+        {"general.sampling.temp",           "sampling.temp"},
+        {"general.sampling.top_k",          "sampling.top_k"},
+        {"general.sampling.top_p",          "sampling.top_p"},
+        {"general.sampling.min_p",          "sampling.min_p"},
+        {"general.sampling.penalty_repeat", "sampling.penalty_repeat"},
+    };
+    for (const auto & k : keys) {
+        const std::string v = meta_str(k[0]);
+        if (!v.empty()) { add(k[1], v); }
+    }
+    return ascii_jstring(env, out);
+}
+
+// ---------------------------------------------------------------------------
 // Tools (Gemma decides when to call them; the app runs them)
 // ---------------------------------------------------------------------------
 
@@ -838,6 +1023,12 @@ Java_com_haven_chat_LlamaBridge_generate(JNIEnv * env, jobject, jbyteArray jtext
                 listener_stop = true;
             }
         }
+
+        // PARAMS: the stop text from the Settings screen.
+        if (!g_user_stop.empty() && raw.size() >= g_user_stop.size() &&
+            raw.compare(raw.size() - g_user_stop.size(), g_user_stop.size(), g_user_stop) == 0) {
+            listener_stop = true;
+        }
     }
     const double gen_s = seconds_since(t_gen);
     const bool stopped = g_stop.load();
@@ -863,6 +1054,13 @@ Java_com_haven_chat_LlamaBridge_generate(JNIEnv * env, jobject, jbyteArray jtext
     g_last.calls     = final_msg.tool_calls;
     for (auto & call : g_last.calls) {
         if (call.id.empty()) { call.id = "call_" + std::to_string(++g_call_counter); }
+    }
+
+    // PARAMS: the stop text itself does not belong to the answer: cut it off.
+    if (!g_user_stop.empty() && g_last.content.size() >= g_user_stop.size() &&
+        g_last.content.compare(g_last.content.size() - g_user_stop.size(),
+                               g_user_stop.size(), g_user_stop) == 0) {
+        g_last.content = trim_ws(g_last.content.substr(0, g_last.content.size() - g_user_stop.size()));
     }
 
     // 6) Remember the answer (without the thinking) in the conversation.
@@ -1034,8 +1232,8 @@ Java_com_haven_chat_LlamaBridge_unloadAux(JNIEnv *, jobject) {
 // Starts loading a SEARCH model in the background. kind: 1 = embedder, 2 = reranker.
 // Returns 0 = started, 3 = unknown kind, 4 = the main model is still loaded (RAM:
 // search models only load while it is away), 5 = a background load is already
-// running. The search model that is active now is NOT touched; finishAux() makes
-// the new one active.
+// running. The search model that is active now is NOT touched; finishAux()
+// makes the new one active.
 JNIEXPORT jint JNICALL
 Java_com_haven_chat_LlamaBridge_prefetchAux(JNIEnv * env, jobject, jstring jpath, jint kind, jint n_threads) {
     if (kind != 1 && kind != 2) { return 3; }
@@ -1097,6 +1295,7 @@ Java_com_haven_chat_LlamaBridge_prefetchMain(JNIEnv * env, jobject, jstring jpat
 // Waits until the background-loaded MAIN model is ready and makes it the main model.
 // The conversation and the tools were kept. The KV cache is empty (Gemma reads the
 // conversation again on the next generate()).
+// PARAMS: the sampling numbers were kept too, init_main_state() uses them.
 // Returns 0 = ok, 1 = file failed, 2 = context failed, 8 = the pending model is not a
 // main model, 9 = nothing was started.
 JNIEXPORT jint JNICALL

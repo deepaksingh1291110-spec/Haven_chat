@@ -49,6 +49,26 @@
 //   NOTE: AppSettings gets these fields in SettingsScreen.kt (the next
 //   file). Both files go together.
 //
+// PARAMS CHANGES (marked "PARAMS"): INFERENCE PARAMETERS.
+//   Seven new saved values for HOW Gemma picks its next word:
+//       samplingCustom (key "sampling_custom")  false (default) = use the
+//                      model's own recommended values if its file has them,
+//                      otherwise the built-in ones; true = use the numbers
+//                      below, typed or set by the user.
+//       temperature    (key "temperature")     0 to 5, default 0.3
+//       topK           (key "top_k")           0 to 1000, default 40
+//       topP           (key "top_p")           0.01 to 1, default 0.95
+//       minP           (key "min_p")           0 to 1, default 0
+//       repeatPenalty  (key "repeat_penalty")  1 to 2, default 1
+//       seed           (key "seed")            -1 (random) or a number
+//   The defaults are the numbers the engine used before, so an old
+//   installation behaves exactly as before. Every value that is read is
+//   forced into its allowed range (the ranges and defaults are public
+//   constants in SettingsScreen.kt, so the screen, this file and the engine
+//   agree). Old saved files have none of these keys: the defaults are used.
+//   NOTE: AppSettings and the range constants are in SettingsScreen.kt, which
+//   is changed in a later step. The three settings files go together.
+//
 // "suspend" = a function that may wait (it reads or writes a file). It
 //       must be called from a coroutine (background-friendly code).
 //       SettingsViewModel does that for us.
@@ -61,13 +81,26 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.haven.chat.ui.settings.AppSettings
 import com.haven.chat.ui.settings.MAX_MEMORY_PROMPT_CHARS
+import com.haven.chat.ui.settings.MAX_MIN_P
+import com.haven.chat.ui.settings.MAX_REPEAT_PENALTY
 import com.haven.chat.ui.settings.MAX_REPLY_TOKENS
+import com.haven.chat.ui.settings.MAX_SEED
+import com.haven.chat.ui.settings.MAX_TEMPERATURE
+import com.haven.chat.ui.settings.MAX_TOP_K
+import com.haven.chat.ui.settings.MAX_TOP_P
+import com.haven.chat.ui.settings.MIN_MIN_P
+import com.haven.chat.ui.settings.MIN_REPEAT_PENALTY
 import com.haven.chat.ui.settings.MIN_REPLY_TOKENS
+import com.haven.chat.ui.settings.MIN_SEED
+import com.haven.chat.ui.settings.MIN_TEMPERATURE
+import com.haven.chat.ui.settings.MIN_TOP_K
+import com.haven.chat.ui.settings.MIN_TOP_P
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import java.io.IOException
@@ -103,6 +136,13 @@ class SettingsStore(context: Context) {
         val EMBEDDER_PATH = stringPreferencesKey("embedder_path")        // STEP 7
         val RERANKER_PATH = stringPreferencesKey("reranker_path")        // STEP 7
         val MEMORY_PROMPT = stringPreferencesKey("memory_prompt")        // STEP 7
+        val SAMPLING_CUSTOM = booleanPreferencesKey("sampling_custom")   // PARAMS
+        val TEMPERATURE = floatPreferencesKey("temperature")             // PARAMS
+        val TOP_K = intPreferencesKey("top_k")                           // PARAMS
+        val TOP_P = floatPreferencesKey("top_p")                         // PARAMS
+        val MIN_P = floatPreferencesKey("min_p")                         // PARAMS
+        val REPEAT_PENALTY = floatPreferencesKey("repeat_penalty")       // PARAMS
+        val SEED = intPreferencesKey("seed")                             // PARAMS
     }
 
     /**
@@ -148,7 +188,19 @@ class SettingsStore(context: Context) {
             heavySearch = p[Keys.HEAVY_SEARCH] ?: d.heavySearch,
             embedderPath = p[Keys.EMBEDDER_PATH] ?: d.embedderPath,
             rerankerPath = p[Keys.RERANKER_PATH] ?: d.rerankerPath,
-            memoryPrompt = (p[Keys.MEMORY_PROMPT] ?: d.memoryPrompt).take(MAX_MEMORY_PROMPT_CHARS)
+            memoryPrompt = (p[Keys.MEMORY_PROMPT] ?: d.memoryPrompt).take(MAX_MEMORY_PROMPT_CHARS),
+            // PARAMS: inference parameters. Older files have none of these
+            // keys: the defaults are used (the numbers the engine used
+            // before). Each number is forced into its allowed range.
+            samplingCustom = p[Keys.SAMPLING_CUSTOM] ?: d.samplingCustom,
+            temperature = (p[Keys.TEMPERATURE] ?: d.temperature)
+                .coerceIn(MIN_TEMPERATURE, MAX_TEMPERATURE),
+            topK = (p[Keys.TOP_K] ?: d.topK).coerceIn(MIN_TOP_K, MAX_TOP_K),
+            topP = (p[Keys.TOP_P] ?: d.topP).coerceIn(MIN_TOP_P, MAX_TOP_P),
+            minP = (p[Keys.MIN_P] ?: d.minP).coerceIn(MIN_MIN_P, MAX_MIN_P),
+            repeatPenalty = (p[Keys.REPEAT_PENALTY] ?: d.repeatPenalty)
+                .coerceIn(MIN_REPEAT_PENALTY, MAX_REPEAT_PENALTY),
+            seed = (p[Keys.SEED] ?: d.seed).coerceIn(MIN_SEED, MAX_SEED)
         )
     }
 
@@ -173,6 +225,13 @@ class SettingsStore(context: Context) {
             p[Keys.EMBEDDER_PATH] = s.embedderPath          // STEP 7
             p[Keys.RERANKER_PATH] = s.rerankerPath          // STEP 7
             p[Keys.MEMORY_PROMPT] = s.memoryPrompt          // STEP 7
+            p[Keys.SAMPLING_CUSTOM] = s.samplingCustom      // PARAMS
+            p[Keys.TEMPERATURE] = s.temperature             // PARAMS
+            p[Keys.TOP_K] = s.topK                          // PARAMS
+            p[Keys.TOP_P] = s.topP                          // PARAMS
+            p[Keys.MIN_P] = s.minP                          // PARAMS
+            p[Keys.REPEAT_PENALTY] = s.repeatPenalty        // PARAMS
+            p[Keys.SEED] = s.seed                           // PARAMS
         }
     }
 }

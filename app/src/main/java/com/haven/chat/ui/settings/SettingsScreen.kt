@@ -10,6 +10,7 @@
 //         card:     Model: the MAIN model, chosen from the added models,
 //                   and a button "Manage models"
 //         button:   Load Model
+//         card:     Inference Parameters (temperature, top-k, top-p, ...)
 //         card:     System Prompt Editor (prompt, stop sequence, reset)
 //         card:     Memory Prompt Editor (the prompt that finds the personal
 //                   messages and writes their tags, with reset)
@@ -73,8 +74,40 @@
 //   a box opens it fully (and starts editing). A "Show less" button folds it
 //   again. See ExpandablePromptField.
 //
-// NOT YET: the "Inference Parameters" card (temperature, etc.) from the
-//   design. We add it later.
+// PARAMS CHANGES (marked "PARAMS"): INFERENCE PARAMETERS.
+//   - New card "Inference Parameters" (after the Load Model button). It sets
+//     HOW Gemma picks its next word:
+//       temperature     0 to 5     higher = more varied answers, 0 = always
+//                                  the most likely word
+//       top-k           0 to 1000  only the K most likely words (0 = off)
+//       top-p           0.01 to 1  only the most likely words that make up this
+//                                  share of the chances (1 = off)
+//       min-p           0 to 1     drops words far less likely than the best
+//                                  one (0 = off)
+//       repeat penalty  1 to 2     above 1 = avoids repeating itself (1 = off)
+//       seed            empty/-1 = random, a number = fixed random start
+//   - The switch "Use my own values" decides who chooses the numbers:
+//       OFF (default): the model file's own recommended values if it has
+//         them, otherwise the built-in ones (the old fixed numbers). The card
+//         shows which ones are in use.
+//       ON: the numbers typed here. When the switch is turned ON, the boxes
+//         start with the numbers that were in use, so the user edits from there.
+//   - The card also shows facts that the loaded model's file contains (name,
+//     architecture, size, longest trained context) and the values the file
+//     recommends, if any. Before a model is loaded it says so.
+//   - AppSettings has seven new fields: samplingCustom, temperature, topK,
+//     topP, minP, repeatPenalty, seed. The allowed ranges and defaults are
+//     public constants below, shared with SettingsStore.
+//   - The "Stop sequence" box now WORKS (it was saved but never used): the
+//     answer ends when Gemma writes that text. Leave it empty for none.
+//   - Context window chips: sizes larger than the model was trained for are
+//     hidden (unless chosen already, then a warning is shown). Only when the
+//     model file says what it was trained for.
+//   - Under "Reasoning" a note appears when the model's chat template does
+//     not seem to have a thinking mode (a guess from the template text).
+//   - The typed text of each number is kept apart from the draft (like the
+//     max reply box): only a VALID number goes into the draft, otherwise the
+//     box turns red and the last valid number stays.
 // =====================================================================
 package com.haven.chat.ui.settings
 
@@ -197,6 +230,37 @@ const val MIN_REPLY_TOKENS = 64
 const val MAX_REPLY_TOKENS = 32768
 
 // ---------------------------------------------------------------------
+// PARAMS: the inference parameters: default values and allowed ranges.
+// They are public because SettingsStore (reading and saving) uses them too.
+// The defaults are the numbers the engine used before these settings
+// existed (temperature 0.3, top-k 40, top-p 0.95, no min-p, no repeat
+// penalty, random seed). The engine forces any number into the same ranges.
+// ---------------------------------------------------------------------
+const val DEFAULT_TEMPERATURE = 0.3f
+const val MIN_TEMPERATURE = 0f
+const val MAX_TEMPERATURE = 5f
+
+const val DEFAULT_TOP_K = 40
+const val MIN_TOP_K = 0
+const val MAX_TOP_K = 1000
+
+const val DEFAULT_TOP_P = 0.95f
+const val MIN_TOP_P = 0.01f
+const val MAX_TOP_P = 1f
+
+const val DEFAULT_MIN_P = 0f
+const val MIN_MIN_P = 0f
+const val MAX_MIN_P = 1f
+
+const val DEFAULT_REPEAT_PENALTY = 1f
+const val MIN_REPEAT_PENALTY = 1f
+const val MAX_REPEAT_PENALTY = 2f
+
+const val DEFAULT_SEED = -1         // -1 = a different random choice every time
+const val MIN_SEED = -1
+const val MAX_SEED = 999_999_999
+
+// ---------------------------------------------------------------------
 // All user settings in ONE container. "copy(...)" makes a new copy with
 // one value changed (the old one is never edited in place).
 // ---------------------------------------------------------------------
@@ -214,7 +278,14 @@ data class AppSettings(
     val heavySearch: Boolean = false,              // STEP 7: heavy search with the embedder + reranker (default OFF)
     val embedderPath: String = "",                 // STEP 7: the bge-m3 GGUF file ("" = none chosen)
     val rerankerPath: String = "",                 // STEP 7: the bge-reranker GGUF file ("" = none chosen)
-    val memoryPrompt: String = ""                  // STEP 7: edited extraction prompt ("" = use the built-in one)
+    val memoryPrompt: String = "",                 // STEP 7: edited extraction prompt ("" = use the built-in one)
+    val samplingCustom: Boolean = false,           // PARAMS: false = the model's recommended / built-in numbers, true = the numbers below
+    val temperature: Float = DEFAULT_TEMPERATURE,  // PARAMS: 0 to 5
+    val topK: Int = DEFAULT_TOP_K,                 // PARAMS: 0 to 1000 (0 = off)
+    val topP: Float = DEFAULT_TOP_P,               // PARAMS: 0.01 to 1 (1 = off)
+    val minP: Float = DEFAULT_MIN_P,               // PARAMS: 0 to 1 (0 = off)
+    val repeatPenalty: Float = DEFAULT_REPEAT_PENALTY, // PARAMS: 1 to 2 (1 = off)
+    val seed: Int = DEFAULT_SEED                   // PARAMS: -1 = random, else a fixed number
 )
 
 /**
@@ -223,6 +294,42 @@ data class AppSettings(
  */
 fun effectiveMemoryPrompt(settings: AppSettings): String =
     settings.memoryPrompt.ifBlank { MemoryPrompts.DEFAULT_EXTRACTION_PROMPT }
+
+// PARAMS: a number as short text for a box: "1" for 1.0, "0.95" for 0.95.
+private fun fmtNum(f: Float): String {
+    val i = f.toInt()
+    return if (f == i.toFloat()) i.toString() else f.toString()
+}
+
+// PARAMS: the seed as text for its box: empty means random (-1).
+private fun fmtSeed(seed: Int): String = if (seed < 0) "" else seed.toString()
+
+// PARAMS: one line about the loaded model, from the facts in its GGUF file
+// (see EngineManager.modelInfo), for example
+// "gemma4-e2b | gemma4 | 4.6 B parameters | trained for up to 131072 tokens".
+private fun modelFactsLine(facts: Map<String, String>): String {
+    val parts = ArrayList<String>()
+    facts["name"]?.takeIf { it.isNotBlank() }?.let { parts.add(it) }
+    facts["arch"]?.takeIf { it.isNotBlank() }?.let { parts.add(it) }
+    facts["n_params"]?.toLongOrNull()?.takeIf { it > 0 }?.let {
+        parts.add("%.1f B parameters".format(it / 1_000_000_000.0))
+    }
+    facts["n_ctx_train"]?.toIntOrNull()?.takeIf { it > 0 }?.let {
+        parts.add("trained for up to $it tokens")
+    }
+    return parts.joinToString("  |  ")
+}
+
+// PARAMS: the values the model file recommends, as text, or "" when it has none.
+private fun recommendedText(facts: Map<String, String>): String {
+    val parts = ArrayList<String>()
+    facts["sampling.temp"]?.let { parts.add("temperature $it") }
+    facts["sampling.top_k"]?.let { parts.add("top-k $it") }
+    facts["sampling.top_p"]?.let { parts.add("top-p $it") }
+    facts["sampling.min_p"]?.let { parts.add("min-p $it") }
+    facts["sampling.penalty_repeat"]?.let { parts.add("repeat penalty $it") }
+    return parts.joinToString(", ")
+}
 
 // ExperimentalLayoutApi is needed for FlowRow (chips that wrap to a new line).
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -242,6 +349,15 @@ fun SettingsScreen(
     // the draft only ever receives a VALID number.
     var maxReplyText by remember { mutableStateOf(initial.maxReplyTokens.toString()) }
 
+    // PARAMS: the same for the inference parameters: the text as typed. Only
+    // a valid number goes into the draft.
+    var tempText by remember { mutableStateOf(fmtNum(initial.temperature)) }
+    var topKText by remember { mutableStateOf(initial.topK.toString()) }
+    var topPText by remember { mutableStateOf(fmtNum(initial.topP)) }
+    var minPText by remember { mutableStateOf(fmtNum(initial.minP)) }
+    var repeatText by remember { mutableStateOf(fmtNum(initial.repeatPenalty)) }
+    var seedText by remember { mutableStateOf(fmtSeed(initial.seed)) }
+
     // MODELS: the models that were added (the choices of the pickers). They
     // are read from the private folder once, when the screen opens.
     val context = LocalContext.current
@@ -256,6 +372,11 @@ fun SettingsScreen(
     // The REAL engine status. EngineManager.state is Compose state, so
     // this screen redraws by itself when loading starts or ends.
     val engineState = EngineManager.state
+
+    // PARAMS: facts about the loaded model (Compose state: the screen redraws
+    // when a model finishes loading). EMPTY while no model is loaded.
+    val facts = EngineManager.modelInfo
+    val contextMax = EngineManager.modelContextMax
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -316,19 +437,32 @@ fun SettingsScreen(
                 // --- Context window chips ---
                 // PHASE 3: five sizes now. FlowRow puts the chips side by side
                 // and moves the ones that do not fit to the next line.
+                // PARAMS: when the model file says what it was trained for,
+                // sizes above that are hidden (the chosen one always stays).
                 Text("Context window", style = MaterialTheme.typography.bodyMedium)
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     // Draw one chip for each allowed size.
-                    CONTEXT_SIZES.forEach { size ->
-                        FilterChip(
-                            selected = draft.contextSize == size,
-                            onClick = { draft = draft.copy(contextSize = size) },
-                            label = { Text("$size") }
-                        )
-                    }
+                    CONTEXT_SIZES
+                        .filter { contextMax == null || it <= contextMax || it == draft.contextSize }
+                        .forEach { size ->
+                            FilterChip(
+                                selected = draft.contextSize == size,
+                                onClick = { draft = draft.copy(contextSize = size) },
+                                label = { Text("$size") }
+                            )
+                        }
+                }
+                // PARAMS: the chosen size is above what the model was trained for.
+                if (contextMax != null && draft.contextSize > contextMax) {
+                    Text(
+                        text = "This model was trained for up to $contextMax tokens. " +
+                                "A larger window can give poor answers.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
                 }
                 // RAM warnings (Android can kill the app when RAM runs out).
                 if (draft.contextSize >= 16384) {
@@ -358,6 +492,15 @@ fun SettingsScreen(
                         selected = !draft.thinkingEnabled,
                         onClick = { draft = draft.copy(thinkingEnabled = false) },
                         label = { Text("Standard") }
+                    )
+                }
+                // PARAMS: a note when the loaded model seems to have no thinking
+                // mode. It is a guess from the chat template, so it is only a note.
+                if (EngineManager.modelHasThinking == false) {
+                    Text(
+                        text = "This model's chat template does not seem to have a thinking mode.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
 
@@ -618,6 +761,233 @@ fun SettingsScreen(
                 )
             }
 
+            // ================= PARAMS: INFERENCE PARAMETERS =================
+            // HOW Gemma picks its next word. Top of the card: facts that the
+            // loaded model's GGUF file contains. Then the switch "Use my own
+            // values":
+            //   OFF: the numbers in use are only SHOWN (the model's recommended
+            //        values if its file has them, else the built-in ones).
+            //   ON : the six boxes below can be edited.
+            // Only a valid number goes from a box into the draft; an invalid
+            // one turns the box red and the last valid number stays.
+            // They take effect with "Save & Reload". The model is NOT read
+            // from storage again for these (only for a changed model file,
+            // context size, threads or system prompt).
+            SettingsCard(title = "Inference Parameters") {
+                // --- facts about the loaded model ---
+                if (facts.isEmpty()) {
+                    Text(
+                        text = "Load a model to see what its file says about it.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    val line = modelFactsLine(facts)
+                    if (line.isNotEmpty()) {
+                        Text(
+                            text = line,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    val recommended = recommendedText(facts)
+                    Text(
+                        text = if (recommended.isEmpty()) {
+                            "This model file has no recommended values, so the built-in ones are used."
+                        } else {
+                            "This model file recommends: $recommended."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                // --- the switch: use my own values ---
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Use my own values", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            text = "OFF: the model's recommended values, or the built-in ones.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = draft.samplingCustom,
+                        onCheckedChange = { on ->
+                            if (on) {
+                                // Start from the numbers that are in use now, so
+                                // the user edits from there.
+                                val e = SettingsViewModel.samplingOf(
+                                    draft.copy(samplingCustom = false), facts
+                                )
+                                val t = e.temp.coerceIn(MIN_TEMPERATURE, MAX_TEMPERATURE)
+                                val k = e.topK.coerceIn(MIN_TOP_K, MAX_TOP_K)
+                                val p = e.topP.coerceIn(MIN_TOP_P, MAX_TOP_P)
+                                val m = e.minP.coerceIn(MIN_MIN_P, MAX_MIN_P)
+                                val r = e.repeatPenalty.coerceIn(MIN_REPEAT_PENALTY, MAX_REPEAT_PENALTY)
+                                draft = draft.copy(
+                                    samplingCustom = true,
+                                    temperature = t,
+                                    topK = k,
+                                    topP = p,
+                                    minP = m,
+                                    repeatPenalty = r
+                                )
+                                tempText = fmtNum(t)
+                                topKText = k.toString()
+                                topPText = fmtNum(p)
+                                minPText = fmtNum(m)
+                                repeatText = fmtNum(r)
+                                // The seed (random, -1) is whatever the draft has.
+                                seedText = fmtSeed(draft.seed)
+                            } else {
+                                draft = draft.copy(samplingCustom = false)
+                            }
+                        }
+                    )
+                }
+
+                if (!draft.samplingCustom) {
+                    // --- OFF: only show the numbers in use ---
+                    val e = SettingsViewModel.samplingOf(draft, facts)
+                    Text(
+                        text = "In use: temperature ${fmtNum(e.temp)}, top-k ${e.topK}, " +
+                                "top-p ${fmtNum(e.topP)}, min-p ${fmtNum(e.minP)}, " +
+                                "repeat penalty ${fmtNum(e.repeatPenalty)}, random seed.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                } else {
+                    // --- ON: the six boxes ---
+
+                    // Temperature (0 to 5), decimal.
+                    val tempNum = tempText.replace(',', '.').toFloatOrNull()
+                    val tempError = tempNum == null ||
+                            tempNum < MIN_TEMPERATURE || tempNum > MAX_TEMPERATURE
+                    NumberField(
+                        label = "Temperature",
+                        text = tempText,
+                        onText = { raw ->
+                            tempText = raw
+                            val n = raw.replace(',', '.').toFloatOrNull()
+                            if (n != null && n >= MIN_TEMPERATURE && n <= MAX_TEMPERATURE) {
+                                draft = draft.copy(temperature = n)
+                            }
+                        },
+                        isError = tempError,
+                        hint = "0 = always the same most likely word. Higher = more varied.",
+                        error = "Enter a number from ${fmtNum(MIN_TEMPERATURE)} to ${fmtNum(MAX_TEMPERATURE)}.",
+                        decimal = true
+                    )
+
+                    // Top-k (0 to 1000), whole number.
+                    val topKNum = topKText.toIntOrNull()
+                    val topKError = topKNum == null || topKNum < MIN_TOP_K || topKNum > MAX_TOP_K
+                    NumberField(
+                        label = "Top-k",
+                        text = topKText,
+                        onText = { raw ->
+                            topKText = raw
+                            val n = raw.toIntOrNull()
+                            if (n != null && n in MIN_TOP_K..MAX_TOP_K) {
+                                draft = draft.copy(topK = n)
+                            }
+                        },
+                        isError = topKError,
+                        hint = "Only the K most likely words are considered. 0 = off.",
+                        error = "Enter a whole number from $MIN_TOP_K to $MAX_TOP_K.",
+                        decimal = false
+                    )
+
+                    // Top-p (0.01 to 1), decimal.
+                    val topPNum = topPText.replace(',', '.').toFloatOrNull()
+                    val topPError = topPNum == null || topPNum < MIN_TOP_P || topPNum > MAX_TOP_P
+                    NumberField(
+                        label = "Top-p",
+                        text = topPText,
+                        onText = { raw ->
+                            topPText = raw
+                            val n = raw.replace(',', '.').toFloatOrNull()
+                            if (n != null && n >= MIN_TOP_P && n <= MAX_TOP_P) {
+                                draft = draft.copy(topP = n)
+                            }
+                        },
+                        isError = topPError,
+                        hint = "Keeps the most likely words that make up this share. 1 = off.",
+                        error = "Enter a number from ${fmtNum(MIN_TOP_P)} to ${fmtNum(MAX_TOP_P)}.",
+                        decimal = true
+                    )
+
+                    // Min-p (0 to 1), decimal.
+                    val minPNum = minPText.replace(',', '.').toFloatOrNull()
+                    val minPError = minPNum == null || minPNum < MIN_MIN_P || minPNum > MAX_MIN_P
+                    NumberField(
+                        label = "Min-p",
+                        text = minPText,
+                        onText = { raw ->
+                            minPText = raw
+                            val n = raw.replace(',', '.').toFloatOrNull()
+                            if (n != null && n >= MIN_MIN_P && n <= MAX_MIN_P) {
+                                draft = draft.copy(minP = n)
+                            }
+                        },
+                        isError = minPError,
+                        hint = "Drops words far less likely than the best one. 0 = off.",
+                        error = "Enter a number from ${fmtNum(MIN_MIN_P)} to ${fmtNum(MAX_MIN_P)}.",
+                        decimal = true
+                    )
+
+                    // Repeat penalty (1 to 2), decimal.
+                    val repeatNum = repeatText.replace(',', '.').toFloatOrNull()
+                    val repeatError = repeatNum == null ||
+                            repeatNum < MIN_REPEAT_PENALTY || repeatNum > MAX_REPEAT_PENALTY
+                    NumberField(
+                        label = "Repeat penalty",
+                        text = repeatText,
+                        onText = { raw ->
+                            repeatText = raw
+                            val n = raw.replace(',', '.').toFloatOrNull()
+                            if (n != null && n >= MIN_REPEAT_PENALTY && n <= MAX_REPEAT_PENALTY) {
+                                draft = draft.copy(repeatPenalty = n)
+                            }
+                        },
+                        isError = repeatError,
+                        hint = "Above 1 the model avoids repeating itself. 1 = off.",
+                        error = "Enter a number from ${fmtNum(MIN_REPEAT_PENALTY)} to ${fmtNum(MAX_REPEAT_PENALTY)}.",
+                        decimal = true
+                    )
+
+                    // Seed: empty = random (-1); a number = a fixed start.
+                    val seedNum = if (seedText.isEmpty()) -1 else seedText.toIntOrNull()
+                    val seedError = seedNum == null || seedNum < MIN_SEED || seedNum > MAX_SEED
+                    NumberField(
+                        label = "Seed",
+                        text = seedText,
+                        onText = { raw ->
+                            seedText = raw
+                            val n = if (raw.isEmpty()) -1 else raw.toIntOrNull()
+                            if (n != null && n in MIN_SEED..MAX_SEED) {
+                                draft = draft.copy(seed = n)
+                            }
+                        },
+                        isError = seedError,
+                        hint = "Empty = random every time. A number = a fixed random start.",
+                        error = "Leave it empty, or enter a whole number up to $MAX_SEED.",
+                        decimal = false
+                    )
+
+                    // Back to the model's recommended / built-in numbers.
+                    TextButton(onClick = { draft = draft.copy(samplingCustom = false) }) {
+                        Text("Use the model's / built-in values")
+                    }
+                }
+            }
+
             // ================= SYSTEM PROMPT EDITOR =================
             SettingsCard(title = "System Prompt Editor") {
                 // PROMPTS: folded to 6 lines; a tap opens the whole prompt.
@@ -640,7 +1010,8 @@ fun SettingsScreen(
                     label = { Text("Stop sequence") },
                     singleLine = true,
                     supportingText = {
-                        Text("Token that stops generation.  " +
+                        // PARAMS: it works now: the answer ends when Gemma writes this text.
+                        Text("The answer ends when Gemma writes this text. Empty = none.  " +
                                 "${draft.stopSequence.length} / $MAX_STOP_CHARS")
                     }
                 )
@@ -720,6 +1091,46 @@ private fun SettingsCard(
         Text(title, style = MaterialTheme.typography.titleMedium)
         content()
     }
+}
+
+// ---------------------------------------------------------------------
+// PARAMS HELPER: one number box of the Inference Parameters card.
+//   label     the small title of the box
+//   text      the text exactly as typed (the caller keeps it)
+//   onText    the user typed: gets the new text (this helper only keeps
+//             allowed characters: digits, and for decimal boxes also "." and ",")
+//   isError   true = the box is red and "error" is shown instead of "hint"
+//   hint      the line under the box while the number is fine
+//   error     the line under the box while the number is not valid
+//   decimal   true = numbers with a decimal point; false = whole numbers
+// The caller decides what a VALID number is and what goes into the draft.
+// ---------------------------------------------------------------------
+@Composable
+private fun NumberField(
+    label: String,
+    text: String,
+    onText: (String) -> Unit,
+    isError: Boolean,
+    hint: String,
+    error: String,
+    decimal: Boolean
+) {
+    OutlinedTextField(
+        value = text,
+        onValueChange = { raw ->
+            // Keep only characters that can be part of a number, at most 10.
+            val allowed = raw.filter { it.isDigit() || (decimal && (it == '.' || it == ',')) }
+            onText(allowed.take(10))
+        },
+        modifier = Modifier.fillMaxWidth(),
+        label = { Text(label) },
+        singleLine = true,
+        isError = isError,
+        keyboardOptions = KeyboardOptions(
+            keyboardType = if (decimal) KeyboardType.Decimal else KeyboardType.Number
+        ),
+        supportingText = { Text(if (isError) error else hint) }
+    )
 }
 
 // ---------------------------------------------------------------------

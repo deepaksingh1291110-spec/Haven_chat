@@ -35,6 +35,17 @@ data class ToolCall(val id: String, val name: String, val argumentsJson: String)
  *   engine and returns at once; the matching "finish" waits until that model
  *   is ready and makes it the active one. See the notes in haven_engine.cpp
  *   and in the "overlapped loading" part below.
+ *
+ * PARAMS CHANGE (marked "PARAMS"): SAMPLING SETTINGS AND MODEL FACTS.
+ *   Three new functions, the Kotlin side of three new C++ functions:
+ *     setSampling(...)      how the next word is chosen (temperature, top-k,
+ *                           top-p, min-p, repeat penalty, seed)
+ *     setStopSequence(...)  a text that ends the answer when Gemma writes it
+ *     modelInfo()           facts that the GGUF file contains (name,
+ *                           architecture, longest trained context, thinking
+ *                           mode, recommended sampling values if present)
+ *   Like all engine calls: ONE background thread only, and NOT while
+ *   generate() is running.
  */
 class LlamaBridge {
 
@@ -102,6 +113,59 @@ class LlamaBridge {
     external fun countTokens(text: ByteArray): Int
 
     // END PHASE 3 --------------------------------------------------------------
+
+    // PARAMS (NEW) -------------------------------------------------------------
+    // ---------------------------------------------------------------- sampling and model facts
+
+    /**
+     * Sets how the model chooses its next word. Works with or without a loaded
+     * model: the numbers are kept by the engine, and a loaded model uses them
+     * at once (no reload needed). They also survive unloading and loading the
+     * model again. Numbers outside the allowed range are forced into it by the
+     * engine.
+     *   temp           0 to 5. 0 = always the most likely word (no
+     *                  randomness; then topK, topP, minP and seed do nothing).
+     *                  Higher = more varied answers.
+     *   topK           0 to 1000. Only the K most likely words are considered
+     *                  (0 = off).
+     *   topP           0.01 to 1. Only the most likely words that together
+     *                  make this share of the probability (1 = off).
+     *   minP           0 to 1. Drops words far less likely than the best one
+     *                  (0 = off).
+     *   repeatPenalty  1 to 2. Above 1 the model avoids repeating itself
+     *                  (1 = off).
+     *   seed           -1 = a different random choice every time, any other
+     *                  number = a fixed start of the random choices.
+     * The engine's start values (before the first call) are the old fixed
+     * ones: temp 0.3, topK 40, topP 0.95, minP 0, repeatPenalty 1, seed -1.
+     */
+    external fun setSampling(
+        temp: Float,
+        topK: Int,
+        topP: Float,
+        minP: Float,
+        repeatPenalty: Float,
+        seed: Int
+    )
+
+    /**
+     * Sets the stop text (UTF-8 bytes; empty = none). The answer ends as soon
+     * as the text written so far ends with it, and the stop text itself is cut
+     * off the final answer.
+     */
+    external fun setStopSequence(stop: ByteArray)
+
+    /**
+     * Facts about the loaded MAIN model as text, one "key=value" per line.
+     * Returns "" when no main model is loaded. Use parseModelInfo() (below)
+     * to turn it into a Map. Keys: name, arch, n_ctx_train, n_params,
+     * size_bytes, has_template, thinking_template, and, ONLY when the GGUF
+     * file contains them: sampling.temp, sampling.top_k, sampling.top_p,
+     * sampling.min_p, sampling.penalty_repeat.
+     */
+    external fun modelInfo(): String
+
+    // END PARAMS ---------------------------------------------------------------
 
     private external fun lastContent(): ByteArray
     private external fun lastReasoning(): ByteArray
@@ -205,6 +269,21 @@ class LlamaBridge {
 
         init {
             System.loadLibrary("haven-engine")
+        }
+
+        /**
+         * PARAMS: turns the text from modelInfo() into a Map ("key=value" lines).
+         * Lines without "=" are ignored. A value may be empty (for example a
+         * file with no "general.name"). An empty text gives an empty Map.
+         */
+        fun parseModelInfo(text: String): Map<String, String> {
+            val map = LinkedHashMap<String, String>()
+            for (line in text.lineSequence()) {
+                val eq = line.indexOf('=')
+                if (eq <= 0) continue
+                map[line.substring(0, eq).trim()] = line.substring(eq + 1).trim()
+            }
+            return map
         }
     }
 }

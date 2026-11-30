@@ -118,6 +118,32 @@
 //        (DeepSearch.kt) can end its slow loop (the reranker) at once.
 //   What Stop CANNOT skip: the swap still ends by loading Gemma AGAIN. The
 //   app needs the model back, so that step always runs.
+//
+// PARAMS CHANGES (marked "PARAMS"): SAMPLING SETTINGS AND MODEL FACTS.
+//   The engine (haven_engine.cpp) can now change HOW Gemma picks its next
+//   word, and can tell what the GGUF file says about itself. This file
+//   connects that to the app:
+//   1) class Sampling: the numbers (temperature, top-k, top-p, min-p, repeat
+//      penalty, seed) and the stop text, in one container. The start values
+//      are exactly the old fixed ones, so nothing changes by itself.
+//   2) setSampling(s): the app calls it when the user changes these settings.
+//      It is queued on the worker thread, so it is never applied in the
+//      middle of an answer: it waits until the answer is done.
+//   3) load(..., sampling = ...): the sampling is applied right after the
+//      model is loaded. (The engine keeps the numbers while the model is
+//      unloaded and loaded again, for example after a deep search.)
+//   4) HIDDEN JOBS KEEP THE OLD, SAFE SAMPLING. The chat title and the
+//      memory extraction need short, steady answers (the extraction must
+//      write exact JSON). They must NOT use a high "creative" temperature the
+//      user chose for chatting. So generateTitle() and classifyBatch() switch
+//      to JOB_SAMPLING (the old fixed numbers, no stop text) while they run
+//      and switch back to the user's sampling afterwards, also after an
+//      error or a cancel.
+//   5) modelInfo (Compose state): facts read from the GGUF file right after
+//      the model is loaded (see LlamaBridge.modelInfo). The Settings screen
+//      can read it. It is empty while no model is loaded. Helpers:
+//      modelContextMax (the longest context the model was trained for) and
+//      modelHasThinking (the chat template seems to have a thinking mode).
 // =====================================================================
 package com.haven.chat.engine
 
@@ -178,6 +204,29 @@ object EngineManager {
     var searchingMemory by mutableStateOf(false)
         private set
 
+    // PARAMS: facts that the GGUF file of the loaded model contains, as a Map
+    // (see LlamaBridge.modelInfo for the keys). EMPTY while no model is
+    // loaded. It is Compose state, so the Settings screen redraws by itself
+    // when a model finishes loading.
+    var modelInfo by mutableStateOf<Map<String, String>>(emptyMap())
+        private set
+
+    /**
+     * PARAMS: the longest context (in tokens) the loaded model was trained
+     * for, or null when unknown (no model loaded, or the file does not say).
+     * The Settings screen can use it to hide context sizes the model cannot do.
+     */
+    val modelContextMax: Int?
+        get() = modelInfo["n_ctx_train"]?.toIntOrNull()?.takeIf { it > 0 }
+
+    /**
+     * PARAMS: true when the model's chat template seems to have a thinking
+     * mode. This is a GUESS from the template text (see haven_engine.cpp).
+     * null = unknown (no model loaded).
+     */
+    val modelHasThinking: Boolean?
+        get() = if (modelInfo.isEmpty()) null else modelInfo["thinking_template"] == "1"
+
     /** Short text for the status chip, for example "Ready" or "Loading...". */
     fun statusText(): String = when (state) {
         State.NOT_LOADED -> "Not loaded"
@@ -201,6 +250,61 @@ object EngineManager {
     val isBusy: Boolean
         get() = state == State.LOADING || state == State.THINKING ||
                 state == State.NAMING || state == State.MEMORIZING
+
+    // -----------------------------------------------------------------
+    // PARAMS: how Gemma picks its next word (and the stop text)
+    // -----------------------------------------------------------------
+    /**
+     * All sampling numbers and the stop text in one container. The default
+     * values are EXACTLY what the engine did before this change (temperature
+     * 0.3, top-k 40, top-p 0.95, no min-p, no repeat penalty, random seed, no
+     * stop text). See LlamaBridge.setSampling for what each number does and
+     * its allowed range (the engine forces bad values into the range).
+     */
+    class Sampling(
+        val temp: Float = 0.3f,
+        val topK: Int = 40,
+        val topP: Float = 0.95f,
+        val minP: Float = 0.0f,
+        val repeatPenalty: Float = 1.0f,
+        val seed: Int = -1,
+        val stopSequence: String = ""
+    )
+
+    // The sampling the hidden jobs (chat title, memory extraction) use: the
+    // OLD fixed numbers, with no stop text. They need steady, short answers
+    // (the extraction writes exact JSON), whatever the user chose for chatting.
+    private val JOB_SAMPLING = Sampling()
+
+    // The sampling the USER chose (set by load() and setSampling()). It is
+    // restored after every hidden job.
+    @Volatile private var currentSampling = Sampling()
+
+    // Gives the engine one set of sampling numbers and the stop text.
+    // Runs ON THE WORKER THREAD (like every engine call).
+    private fun applySamplingOn(b: LlamaBridge, s: Sampling) {
+        b.setSampling(s.temp, s.topK, s.topP, s.minP, s.repeatPenalty, s.seed)
+        b.setStopSequence(s.stopSequence.toByteArray(Charsets.UTF_8))
+    }
+
+    /**
+     * PARAMS: the user changed a sampling setting. Call it from any thread.
+     * The numbers are remembered at once and given to the engine on the
+     * worker thread, so if Gemma is writing an answer right now, the change
+     * waits until that answer is done (it is never applied in the middle).
+     * If no model is loaded, the engine just stores the numbers; they are
+     * used when a model is loaded.
+     */
+    fun setSampling(s: Sampling) {
+        currentSampling = s
+        worker.execute {
+            try {
+                bridge?.let { applySamplingOn(it, s) }
+            } catch (t: Throwable) {
+                // Nothing to do: sampling is a convenience, not a must.
+            }
+        }
+    }
 
     // -----------------------------------------------------------------
     // PHASE 3: one old message, handed over by the ChatViewModel
@@ -534,6 +638,12 @@ object EngineManager {
      *
      * STEP 7: the path and the thread count are remembered, so Gemma can be
      * loaded again after a model swap.
+     *
+     * PARAMS: "sampling" (default null) = the sampling numbers and the stop
+     * text the user chose. If given, they are remembered and applied right
+     * after the model is loaded. With null, the ones used last stay (at the
+     * very start of the app: the old fixed numbers). After a successful
+     * load, the facts of the GGUF file are read into modelInfo.
      */
     fun load(
         path: String,
@@ -541,6 +651,7 @@ object EngineManager {
         threads: Int,
         systemPrompt: String,
         thinking: Boolean = true,
+        sampling: Sampling? = null,
         onDone: (String?) -> Unit
     ) {
         // PHASE 3: "isBusy" now also covers NAMING (and, PHASE 4, MEMORIZING).
@@ -567,6 +678,9 @@ object EngineManager {
         modelName = file.nameWithoutExtension
         setState(State.LOADING)
 
+        // PARAMS: remember the user's sampling (applied after the load below).
+        if (sampling != null) currentSampling = sampling
+
         // PHASE 3: take a copy of the open chat NOW, on the main thread
         // (the screen's data must not be read from the worker thread).
         val history: List<HistoryItem> = try {
@@ -586,6 +700,7 @@ object EngineManager {
             try {
                 b.unload()   // free an older model if there is one
                 loadedContext = 0
+                onMain { modelInfo = emptyMap() }       // PARAMS: the old model's facts are gone
                 val rc = b.loadModel(path, contextSize, threads)
                 if (rc != 0) {
                     val why = when (rc) {
@@ -600,6 +715,23 @@ object EngineManager {
                     loadedContext = contextSize
                     loadedPath = path                 // STEP 7: remembered for a reload
                     loadedThreads = threads           // STEP 7
+
+                    // PARAMS: give the engine the user's sampling and stop text,
+                    // then read what the GGUF file says about this model.
+                    // Both are optional extras: a problem here must never make
+                    // the load fail.
+                    try {
+                        applySamplingOn(b, currentSampling)
+                    } catch (t: Throwable) {
+                        // nothing to do
+                    }
+                    val facts: Map<String, String> = try {
+                        LlamaBridge.parseModelInfo(b.modelInfo())
+                    } catch (t: Throwable) {
+                        emptyMap()
+                    }
+                    onMain { modelInfo = facts }
+
                     // Start the conversation with the system prompt, and
                     // (PHASE 3) put the open chat back, as much as fits.
                     replayOnWorker(b, systemPrompt, history, thinking)
@@ -721,8 +853,9 @@ object EngineManager {
     // STEP 7: loads Gemma AGAIN after a model swap, with the same path,
     // context and threads as before. Runs ON THE WORKER THREAD.
     // The C++ engine kept the conversation while the model was out, so
-    // nothing else has to be put back. Returns null = ok, or a plain-words
-    // problem text.
+    // nothing else has to be put back. (PARAMS: it also kept the sampling
+    // numbers and the stop text, so the new sampler is built from them.)
+    // Returns null = ok, or a plain-words problem text.
     private fun reloadMainOnWorker(b: LlamaBridge): String? {
         return try {
             val rc = b.loadModel(loadedPath, loadedContext, loadedThreads)
@@ -786,6 +919,9 @@ object EngineManager {
      *              should throw away the thinking and answer pieces it
      *              collected so far: they were only the lead-in to the
      *              call. The final texts come in the Result.
+     *
+     * PARAMS: a normal answer uses the user's sampling (currentSampling),
+     * which the engine already holds (see load() and setSampling()).
      */
     fun generate(
         userText: String,
@@ -996,6 +1132,8 @@ object EngineManager {
      *   - The state becomes NAMING (the input bar can lock itself).
      *   - Gemma gets a special title question: thinking OFF, max 16 tokens.
      *     Nothing is shown on screen; the listener only watches for "stop".
+     *   - PARAMS: it uses JOB_SAMPLING (steady, no stop text), then the
+     *     user's sampling is put back.
      *   - When done, the engine's conversation is RESTORED to exactly
      *     [system prompt, first message, first answer]. So the title
      *     question never becomes part of the real chat.
@@ -1025,6 +1163,13 @@ object EngineManager {
 
             if (b != null) {
                 try {
+                    // PARAMS: steady sampling for this hidden job.
+                    try {
+                        applySamplingOn(b, JOB_SAMPLING)
+                    } catch (t: Throwable) {
+                        // nothing to do
+                    }
+
                     // The listener IGNORES the text. It only answers
                     // "keep going" (true) or "stop" (false).
                     val listener = object : ChatListener {
@@ -1042,6 +1187,13 @@ object EngineManager {
                 } catch (t: Throwable) {
                     // Naming is optional: on any problem we just have no title.
                     title = null
+                }
+
+                // PARAMS: the user's sampling comes back (also after an error or a cancel).
+                try {
+                    applySamplingOn(b, currentSampling)
+                } catch (t: Throwable) {
+                    // nothing to do
                 }
 
                 // RESTORE the real conversation (also after cancel or error).
@@ -1133,6 +1285,10 @@ object EngineManager {
      * batch. (The price: the system prompt is read again for every batch.)
      * Nothing Gemma writes is shown or saved; only the numbers and the tags
      * in its reply are used.
+     *
+     * PARAMS: the batch uses JOB_SAMPLING (the old steady numbers, no stop
+     * text), because the reply must be exact JSON. The user's sampling comes
+     * back when the batch is done, also after an error or a cancel.
      */
     fun classifyBatch(
         batchMessage: String,
@@ -1151,6 +1307,13 @@ object EngineManager {
             if (b == null) {
                 onMain { onDone(BatchResult(null, false, "The engine is not started.")) }
                 return@execute
+            }
+
+            // PARAMS: steady sampling for this job.
+            try {
+                applySamplingOn(b, JOB_SAMPLING)
+            } catch (t: Throwable) {
+                // nothing to do
             }
 
             val result: BatchResult = try {
@@ -1197,6 +1360,13 @@ object EngineManager {
                 BatchResult(items, cancelled, error)
             } catch (t: Throwable) {
                 BatchResult(null, false, "Reading the messages failed: " + (t.message ?: t.javaClass.simpleName))
+            }
+
+            // PARAMS: the user's sampling comes back.
+            try {
+                applySamplingOn(b, currentSampling)
+            } catch (t: Throwable) {
+                // nothing to do
             }
 
             onMain { onDone(result) }
@@ -1350,6 +1520,7 @@ object EngineManager {
                 // ignore
             }
             loadedContext = 0
+            onMain { modelInfo = emptyMap() }       // PARAMS: no model, no facts
             setState(State.NOT_LOADED)
         }
     }
