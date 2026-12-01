@@ -295,10 +295,16 @@ static llama_sampler * build_sampler() {
     llama_sampler_chain_params sparams = llama_sampler_chain_default_params();
     llama_sampler * s = llama_sampler_chain_init(sparams);
 
-    if (g_sp.repeat_penalty > 1.0001f) {
-        // (last n tokens, repeat penalty, frequency penalty, presence penalty)
+    if (g_sp.repeat_penalty > 1.0001f && g_model) {
+        // BUILD FIX: the llama.cpp release we build with (b11871) wants FIVE
+        // numbers here, the first one is the size of the model's vocabulary
+        // (how many different tokens it knows). Gemma is loaded whenever this
+        // runs, so g_model is set.
+        // (vocabulary size, last n tokens, repeat penalty, frequency penalty,
+        //  presence penalty)
+        const int32_t n_vocab = llama_vocab_n_tokens(llama_model_get_vocab(g_model));
         llama_sampler_chain_add(s, llama_sampler_init_penalties(
-                g_sp.repeat_last_n, g_sp.repeat_penalty, 0.0f, 0.0f));
+                n_vocab, g_sp.repeat_last_n, g_sp.repeat_penalty, 0.0f, 0.0f));
     }
 
     if (g_sp.temp <= 0.0f) {
