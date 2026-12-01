@@ -69,6 +69,16 @@
 //   NOTE: AppSettings and the range constants are in SettingsScreen.kt, which
 //   is changed in a later step. The three settings files go together.
 //
+// LEVELS CHANGE (marked "LEVELS"): THINKING LEVEL.
+//   One new saved value:
+//       reasoningEffort (key "reasoning_effort")  the thinking level for models
+//                       that have levels (for example "low" or "high").
+//                       "" (default) = the model's own default level.
+//   When it is read, only letters are kept (lower case, at most 16), so an odd
+//   value in the file can never reach the chat template. Old saved files have
+//   no such key: the default "" is used.
+//   NOTE: AppSettings gets the field reasoningEffort in SettingsScreen.kt.
+//
 // "suspend" = a function that may wait (it reads or writes a file). It
 //       must be called from a coroutine (background-friendly code).
 //       SettingsViewModel does that for us.
@@ -143,6 +153,7 @@ class SettingsStore(context: Context) {
         val MIN_P = floatPreferencesKey("min_p")                         // PARAMS
         val REPEAT_PENALTY = floatPreferencesKey("repeat_penalty")       // PARAMS
         val SEED = intPreferencesKey("seed")                             // PARAMS
+        val REASONING_EFFORT = stringPreferencesKey("reasoning_effort")  // LEVELS
     }
 
     /**
@@ -200,7 +211,12 @@ class SettingsStore(context: Context) {
             minP = (p[Keys.MIN_P] ?: d.minP).coerceIn(MIN_MIN_P, MAX_MIN_P),
             repeatPenalty = (p[Keys.REPEAT_PENALTY] ?: d.repeatPenalty)
                 .coerceIn(MIN_REPEAT_PENALTY, MAX_REPEAT_PENALTY),
-            seed = (p[Keys.SEED] ?: d.seed).coerceIn(MIN_SEED, MAX_SEED)
+            seed = (p[Keys.SEED] ?: d.seed).coerceIn(MIN_SEED, MAX_SEED),
+            // LEVELS: only letters, lower case, at most 16. Missing = "" (model default).
+            reasoningEffort = (p[Keys.REASONING_EFFORT] ?: d.reasoningEffort)
+                .filter { it.isLetter() }
+                .lowercase()
+                .take(16)
         )
     }
 
@@ -232,6 +248,7 @@ class SettingsStore(context: Context) {
             p[Keys.MIN_P] = s.minP                          // PARAMS
             p[Keys.REPEAT_PENALTY] = s.repeatPenalty        // PARAMS
             p[Keys.SEED] = s.seed                           // PARAMS
+            p[Keys.REASONING_EFFORT] = s.reasoningEffort    // LEVELS
         }
     }
 }

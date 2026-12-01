@@ -64,6 +64,17 @@
 //          "Save & Reload" on purpose, to load it again: as before).
 //      Otherwise the new sampling is handed to the engine at once (it waits
 //      until a running answer is done) and nothing is reloaded.
+//
+// LEVELS CHANGE (marked "LEVELS"): THINKING LEVEL.
+//   samplingOf() also hands the engine the thinking level the user chose
+//   (AppSettings.reasoningEffort, for models like Spark-X2.6-4B that have
+//   levels). It does so only when the loaded model's template really seems
+//   to know that level (the key effort_levels in the model facts). Otherwise
+//   it sends "" (the model's own default). This protects against a stored
+//   level that does not fit the model, for example "medium" for a model that
+//   accepts only low and high: that could make the chat template fail.
+//   The level is NOT a sampling number: it is used the same way whether
+//   "Use my own values" is on or off.
 // =====================================================================
 package com.haven.chat.ui.settings
 
@@ -127,9 +138,21 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
          * Order: "Use my own values" ON -> the user's numbers. OFF -> the
          * values the model file recommends (each one that is there), the
          * built-in ones for the rest. The stop text is always the user's.
+         * LEVELS: the thinking level is the user's too, but only if the model
+         * knows it (see above), else "".
          * The settings screen calls this too, to show the numbers in use.
          */
         fun samplingOf(s: AppSettings, facts: Map<String, String>): EngineManager.Sampling {
+            // LEVELS: the thinking levels the model seems to know (empty when
+            // no model is loaded or it has none), and the level to send: the
+            // user's, only if the model knows it.
+            val levels = facts["effort_levels"]
+                ?.split(',')
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                ?: emptyList()
+            val effort = if (s.reasoningEffort in levels) s.reasoningEffort else ""
+
             if (s.samplingCustom) {
                 return EngineManager.Sampling(
                     temp = s.temperature,
@@ -138,7 +161,8 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                     minP = s.minP,
                     repeatPenalty = s.repeatPenalty,
                     seed = s.seed,
-                    stopSequence = s.stopSequence
+                    stopSequence = s.stopSequence,
+                    reasoningEffort = effort
                 )
             }
             // The built-in numbers are the defaults of AppSettings.
@@ -151,7 +175,8 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                 minP = facts["sampling.min_p"]?.toFloatOrNull() ?: d.minP,
                 repeatPenalty = facts["sampling.penalty_repeat"]?.toFloatOrNull() ?: d.repeatPenalty,
                 seed = d.seed,
-                stopSequence = s.stopSequence
+                stopSequence = s.stopSequence,
+                reasoningEffort = effort
             )
         }
 

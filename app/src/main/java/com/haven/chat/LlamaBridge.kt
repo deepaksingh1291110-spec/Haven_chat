@@ -46,6 +46,13 @@ data class ToolCall(val id: String, val name: String, val argumentsJson: String)
  *                           mode, recommended sampling values if present)
  *   Like all engine calls: ONE background thread only, and NOT while
  *   generate() is running.
+ *
+ * LEVELS CHANGE (marked "LEVELS"): THINKING LEVELS.
+ *   One new function, setReasoningEffort(), the Kotlin side of the C++
+ *   function with the same name. Some models (for example Spark-X2.6-4B)
+ *   have a thinking level such as "low" or "high". The engine hands it to the
+ *   chat template when thinking is ON. modelInfo() also tells which levels the
+ *   model's template seems to know (the key effort_levels).
  */
 class LlamaBridge {
 
@@ -162,8 +169,29 @@ class LlamaBridge {
      * size_bytes, has_template, thinking_template, and, ONLY when the GGUF
      * file contains them: sampling.temp, sampling.top_k, sampling.top_p,
      * sampling.min_p, sampling.penalty_repeat.
+     * LEVELS: also effort_levels (for example "low,high"), ONLY when the
+     * model's chat template mentions reasoning_effort: the thinking levels
+     * it seems to know (a guess from the template text).
      */
     external fun modelInfo(): String
+
+    // LEVELS (NEW) -------------------------------------------------------------
+
+    /**
+     * Sets the thinking level that the chat template gets (the template
+     * variable "reasoning_effort"). Use "" for the model's own default, or a
+     * word such as "low", "medium" or "high". It only counts while thinking
+     * is ON in generate(). Only letters are kept (the engine cleans the
+     * word). The level stays set until it is changed, also while the model is
+     * unloaded and loaded again.
+     * A model that does not know the level simply ignores it. A model that
+     * knows only some levels (Spark: low and high) may refuse another word
+     * (then generate() returns an "ERROR: chat template failed" text), so
+     * only offer the levels from modelInfo()'s effort_levels.
+     */
+    external fun setReasoningEffort(effort: String)
+
+    // END LEVELS ---------------------------------------------------------------
 
     // END PARAMS ---------------------------------------------------------------
 

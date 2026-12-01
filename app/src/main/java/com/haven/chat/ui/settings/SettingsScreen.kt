@@ -108,6 +108,22 @@
 //   - The typed text of each number is kept apart from the draft (like the
 //     max reply box): only a VALID number goes into the draft, otherwise the
 //     box turns red and the last valid number stays.
+//
+// LEVELS CHANGES (marked "LEVELS"): THINKING LEVELS.
+//   Some models (for example Spark-X2.6-4B) have thinking levels such as low
+//   and high, besides on and off. New:
+//   - AppSettings has a new field reasoningEffort ("" = the model's own
+//     default level, or "low", "medium", "high").
+//   - Under "Reasoning" a row "Thinking level" appears, ONLY while thinking
+//     is ON and the loaded model's chat template seems to know levels
+//     (EngineManager.modelEffortLevels). It has the chip "Model default" and
+//     one chip for each level the model knows (Spark: Low and High). A model
+//     with no levels (Gemma) shows no such row: it only has Thinking ON or
+//     Standard (= no thinking, the "none" level of Spark).
+//   - A short note says that higher levels write more tokens, so
+//     "Max reply length" may need to be raised.
+//   - If a level is chosen that the loaded model does not know, a note says
+//     the model's default is used (SettingsViewModel does not send it).
 // =====================================================================
 package com.haven.chat.ui.settings
 
@@ -285,7 +301,8 @@ data class AppSettings(
     val topP: Float = DEFAULT_TOP_P,               // PARAMS: 0.01 to 1 (1 = off)
     val minP: Float = DEFAULT_MIN_P,               // PARAMS: 0 to 1 (0 = off)
     val repeatPenalty: Float = DEFAULT_REPEAT_PENALTY, // PARAMS: 1 to 2 (1 = off)
-    val seed: Int = DEFAULT_SEED                   // PARAMS: -1 = random, else a fixed number
+    val seed: Int = DEFAULT_SEED,                  // PARAMS: -1 = random, else a fixed number
+    val reasoningEffort: String = ""               // LEVELS: "" = the model's default thinking level, or "low", "medium", "high"
 )
 
 /**
@@ -377,6 +394,10 @@ fun SettingsScreen(
     // when a model finishes loading). EMPTY while no model is loaded.
     val facts = EngineManager.modelInfo
     val contextMax = EngineManager.modelContextMax
+
+    // LEVELS: the thinking levels the loaded model's template seems to know
+    // (empty = none, or no model loaded).
+    val effortLevels = EngineManager.modelEffortLevels
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -499,6 +520,47 @@ fun SettingsScreen(
                 if (EngineManager.modelHasThinking == false) {
                     Text(
                         text = "This model's chat template does not seem to have a thinking mode.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                // LEVELS: the thinking level. Only while thinking is ON and the
+                // loaded model seems to know levels. "Model default" = send
+                // nothing, the model decides (Spark: high).
+                if (draft.thinkingEnabled && effortLevels.isNotEmpty()) {
+                    Text("Thinking level", style = MaterialTheme.typography.bodyMedium)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        FilterChip(
+                            selected = draft.reasoningEffort.isEmpty(),
+                            onClick = { draft = draft.copy(reasoningEffort = "") },
+                            label = { Text("Model default") }
+                        )
+                        effortLevels.forEach { level ->
+                            FilterChip(
+                                selected = draft.reasoningEffort == level,
+                                onClick = { draft = draft.copy(reasoningEffort = level) },
+                                label = { Text(level.replaceFirstChar { it.uppercase() }) }
+                            )
+                        }
+                    }
+                    Text(
+                        text = "Higher levels think longer and write more tokens. " +
+                                "If an answer stops early, raise Max reply length below.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                // LEVELS: a level is chosen, but the loaded model does not know it.
+                if (draft.thinkingEnabled && draft.reasoningEffort.isNotEmpty() &&
+                    facts.isNotEmpty() && draft.reasoningEffort !in effortLevels
+                ) {
+                    Text(
+                        text = "This model does not use the level \"${draft.reasoningEffort}\". " +
+                                "Its default level is used.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

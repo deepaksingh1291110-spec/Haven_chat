@@ -144,6 +144,19 @@
 //      can read it. It is empty while no model is loaded. Helpers:
 //      modelContextMax (the longest context the model was trained for) and
 //      modelHasThinking (the chat template seems to have a thinking mode).
+//
+// LEVELS CHANGES (marked "LEVELS"): THINKING LEVELS.
+//   Some models (for example Spark-X2.6-4B) have a thinking level such as
+//   "low" or "high" (the chat template variable reasoning_effort).
+//   1) Sampling has a new last field, reasoningEffort ("" = the model's own
+//      default). applySamplingOn() gives it to the engine together with the
+//      other numbers, so it travels the same way: load(), setSampling() and
+//      the restore after a hidden job.
+//   2) The hidden jobs (chat title, memory extraction) use JOB_SAMPLING, whose
+//      level is "" (the model's default), whatever the user chose for chatting.
+//   3) modelEffortLevels: the levels the loaded model's template seems to
+//      know, for example ["low", "high"] (a guess from the template text).
+//      EMPTY when the model has none. The Settings screen offers only these.
 // =====================================================================
 package com.haven.chat.engine
 
@@ -227,6 +240,19 @@ object EngineManager {
     val modelHasThinking: Boolean?
         get() = if (modelInfo.isEmpty()) null else modelInfo["thinking_template"] == "1"
 
+    /**
+     * LEVELS: the thinking levels the loaded model's chat template seems to
+     * know, in the order low, medium, high (only those it mentions), for
+     * example ["low", "high"]. EMPTY when no model is loaded or the model
+     * has no levels. A guess from the template text (see haven_engine.cpp).
+     */
+    val modelEffortLevels: List<String>
+        get() = modelInfo["effort_levels"]
+            ?.split(',')
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() }
+            ?: emptyList()
+
     /** Short text for the status chip, for example "Ready" or "Loading...". */
     fun statusText(): String = when (state) {
         State.NOT_LOADED -> "Not loaded"
@@ -260,6 +286,9 @@ object EngineManager {
      * 0.3, top-k 40, top-p 0.95, no min-p, no repeat penalty, random seed, no
      * stop text). See LlamaBridge.setSampling for what each number does and
      * its allowed range (the engine forces bad values into the range).
+     * LEVELS: reasoningEffort is the thinking level for the chat template
+     * ("" = the model's own default). It is not a sampling number, but it
+     * travels together with them.
      */
     class Sampling(
         val temp: Float = 0.3f,
@@ -268,11 +297,13 @@ object EngineManager {
         val minP: Float = 0.0f,
         val repeatPenalty: Float = 1.0f,
         val seed: Int = -1,
-        val stopSequence: String = ""
+        val stopSequence: String = "",
+        val reasoningEffort: String = ""      // LEVELS: "" = the model's own default, or "low", "high"...
     )
 
     // The sampling the hidden jobs (chat title, memory extraction) use: the
-    // OLD fixed numbers, with no stop text. They need steady, short answers
+    // OLD fixed numbers, with no stop text and the model's own thinking level
+    // (LEVELS: reasoningEffort ""). They need steady, short answers
     // (the extraction writes exact JSON), whatever the user chose for chatting.
     private val JOB_SAMPLING = Sampling()
 
@@ -285,6 +316,7 @@ object EngineManager {
     private fun applySamplingOn(b: LlamaBridge, s: Sampling) {
         b.setSampling(s.temp, s.topK, s.topP, s.minP, s.repeatPenalty, s.seed)
         b.setStopSequence(s.stopSequence.toByteArray(Charsets.UTF_8))
+        b.setReasoningEffort(s.reasoningEffort)      // LEVELS
     }
 
     /**

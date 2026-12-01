@@ -71,6 +71,21 @@
 //        Returns "" when no main model is loaded.
 //   Call setSampling(), setStopSequence() and modelInfo() from the one
 //   engine thread, and NOT while generate() is running.
+//
+// LEVELS CHANGE (marked "LEVELS"): THINKING LEVELS (reasoning effort).
+//   Some models (for example Spark-X2.6-4B, or gpt-oss) have a thinking
+//   level such as "low" or "high", set through the chat template variable
+//   "reasoning_effort". New:
+//     1) setReasoningEffort(text): "" = the model's own default, or "low",
+//        "medium", "high" ... generate() hands it to the chat template, but
+//        only when thinking is ON.
+//        The template variables are read as JSON text by llama.cpp, so the
+//        word is sent in quotes ("low" with quote marks). Anything but
+//        letters is thrown away, so a bad word can never break the JSON.
+//     2) modelInfo() has a new line effort_levels=low,medium,high: the
+//        levels the chat template seems to know. The line is only there when
+//        the template mentions reasoning_effort. It is a GUESS from the
+//        template text.
 
 #include <android/log.h>
 #include <jni.h>
@@ -136,6 +151,11 @@ static SamplingCfg g_sp;
 // PARAMS: the user's stop text ("" = none). generate() ends the answer when
 // the text written so far ends with it.
 static std::string g_user_stop;
+
+// LEVELS: the thinking level for the chat template ("" = the model's own
+// default). Kept outside the model, like g_sp, so a model reload or a deep
+// search does not forget it.
+static std::string g_effort;
 
 // Last warnings/errors from llama.cpp, so the app can show them on screen.
 static std::mutex       g_log_mu;
@@ -695,6 +715,23 @@ Java_com_haven_chat_LlamaBridge_setStopSequence(JNIEnv * env, jobject, jbyteArra
     g_user_stop = bytes_to_std(env, jstop);
 }
 
+// LEVELS (NEW): sets the thinking level ("" = the model's default, or a word
+// such as "low", "medium", "high"). Only letters a-z are kept (lower case), at
+// most 16, so the word can always be put between quote marks as JSON.
+// It is used by generate() when thinking is ON.
+JNIEXPORT void JNICALL
+Java_com_haven_chat_LlamaBridge_setReasoningEffort(JNIEnv * env, jobject, jstring jeffort) {
+    const std::string raw = jstring_to_std(env, jeffort);
+    std::string clean;
+    for (const char c : raw) {
+        if (c >= 'A' && c <= 'Z') { clean += (char) (c - 'A' + 'a'); }
+        else if (c >= 'a' && c <= 'z') { clean += c; }
+        if (clean.size() >= 16) { break; }
+    }
+    g_effort = clean;
+    LOGI("reasoning effort: '%s'", g_effort.c_str());
+}
+
 // One value from the GGUF file's metadata, or "" when the file does not have it.
 static std::string meta_str(const char * key) {
     if (!g_model) { return ""; }
@@ -742,6 +779,29 @@ Java_com_haven_chat_LlamaBridge_modelInfo(JNIEnv * env, jobject) {
                    t.find("<|channel>") != std::string::npos;
     }
     add("thinking_template", thinking ? "1" : "0");
+
+    // LEVELS: the thinking levels the template seems to know. Only when the
+    // template mentions reasoning_effort. A level counts when its word is
+    // written in quotes in the template, for example 'low' or "high" (that is
+    // how a template checks the allowed values). If the template mentions
+    // reasoning_effort but no level word is found, all three are offered.
+    if (tmpl != nullptr) {
+        const std::string t = tmpl;
+        if (t.find("reasoning_effort") != std::string::npos) {
+            std::string levels;
+            const char * words[] = {"low", "medium", "high"};
+            for (const char * w : words) {
+                const std::string a = std::string("'") + w + "'";
+                const std::string b = std::string("\"") + w + "\"";
+                if (t.find(a) != std::string::npos || t.find(b) != std::string::npos) {
+                    if (!levels.empty()) { levels += ","; }
+                    levels += w;
+                }
+            }
+            if (levels.empty()) { levels = "low,medium,high"; }
+            add("effort_levels", levels);
+        }
+    }
 
     // Sampling values recommended by the model maker (only if the file has them).
     const char * keys[][2] = {
@@ -887,6 +947,11 @@ Java_com_haven_chat_LlamaBridge_generate(JNIEnv * env, jobject, jbyteArray jtext
         in.add_generation_prompt = true;
         in.use_jinja             = true;
         in.enable_thinking       = thinking;
+        // LEVELS: the thinking level, only while thinking is ON. llama.cpp
+        // reads the value as JSON, so the word goes in quote marks.
+        if (thinking && !g_effort.empty()) {
+            in.chat_template_kwargs["reasoning_effort"] = "\"" + g_effort + "\"";
+        }
         in.reasoning_format      = COMMON_REASONING_FORMAT_AUTO;
         in.add_bos               = llama_vocab_get_add_bos(vocab);
         in.add_eos               = llama_vocab_get_add_eos(vocab);
