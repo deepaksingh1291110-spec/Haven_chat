@@ -162,6 +162,7 @@ package com.haven.chat.engine
 
 import android.os.Handler
 import android.os.Looper
+import android.os.Process
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -617,6 +618,28 @@ object EngineManager {
         if (Looper.myLooper() == Looper.getMainLooper()) block() else mainHandler.post(block)
     }
 
+    private inline fun <T> withThreadPriority(priority: Int, block: () -> T): T {
+        val prev = try {
+            Process.getThreadPriority(Process.myTid())
+        } catch (_: Throwable) {
+            Process.THREAD_PRIORITY_DEFAULT
+        }
+        try {
+            Process.setThreadPriority(priority)
+        } catch (_: Throwable) {
+            // ignore on non-Android/restricted environments
+        }
+        return try {
+            block()
+        } finally {
+            try {
+                Process.setThreadPriority(prev)
+            } catch (_: Throwable) {
+                // ignore
+            }
+        }
+    }
+
     // Change the state from any thread.
     private fun setState(newState: State, message: String = "") {
         onMain {
@@ -722,12 +745,13 @@ object EngineManager {
         }
 
         worker.execute {
+            withThreadPriority(Process.THREAD_PRIORITY_MORE_FAVORABLE) {
             val b = bridge
             if (b == null) {
                 val msg = if (errorMessage.isNotEmpty()) errorMessage else "The engine is not started yet. Try again."
                 setState(State.ERROR, msg)
                 onMain { onDone(msg) }
-                return@execute
+                return@withThreadPriority
             }
             try {
                 b.unload()   // free an older model if there is one
@@ -774,6 +798,7 @@ object EngineManager {
                 val msg = "Loading failed: " + (t.message ?: t.javaClass.simpleName)
                 setState(State.ERROR, msg)
                 onMain { onDone(msg) }
+            }
             }
         }
     }
@@ -983,11 +1008,12 @@ object EngineManager {
         setState(State.THINKING)
 
         worker.execute {
+            withThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY) {
             val b = bridge
             if (b == null) {
                 setState(State.ERROR, "The engine is not started.")
                 onMain { onDone(Result("", "", null, null, false, "The engine is not started.")) }
-                return@execute
+                return@withThreadPriority
             }
 
             // Receives the pieces from C++ (called on the worker thread).
@@ -1148,6 +1174,7 @@ object EngineManager {
             val failureText = swapFailure
             if (failureText != null) setState(State.ERROR, failureText) else setState(State.READY)
             onMain { onDone(result) }
+            }
         }
     }
 
