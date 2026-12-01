@@ -92,6 +92,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -239,29 +240,447 @@ static double seconds_since(const std::chrono::steady_clock::time_point & t0) {
     return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
 }
 
-// Gemma writes its thinking between two marker words:
-//   <|channel>thought ... thinking text ... <channel|> final answer
-// Only the final answer goes into the chat memory. If the model was stopped
-// while it was still thinking, there is no answer yet and "" is returned.
-static std::string final_answer_only(const std::string & raw) {
-    static const std::string k_start = "<|channel>";
-    static const std::string k_end   = "<channel|>";
+static std::string trim_ws(const std::string & s) {
+    const char * ws = " \t\r\n";
+    const size_t first = s.find_first_not_of(ws);
+    if (first == std::string::npos) { return ""; }
+    const size_t last = s.find_last_not_of(ws);
+    return s.substr(first, last - first + 1);
+}
 
+static std::string json_escape(const std::string & s) {
     std::string out;
-    const size_t end = raw.rfind(k_end);
-    if (end != std::string::npos) {
-        out = raw.substr(end + k_end.size());
-    } else if (raw.find(k_start) != std::string::npos) {
+    out.reserve(s.size() + 8);
+    for (const unsigned char c : s) {
+        switch (c) {
+            case '"':  out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\b': out += "\\b";  break;
+            case '\f': out += "\\f";  break;
+            case '\n': out += "\\n";  break;
+            case '\r': out += "\\r";  break;
+            case '\t': out += "\\t";  break;
+            default:
+                if (c < 0x20) {
+                    char buf[8];
+                    snprintf(buf, sizeof(buf), "\\u%04x", (unsigned int) c);
+                    out += buf;
+                } else {
+                    out += (char) c;
+                }
+                break;
+        }
+    }
+    return out;
+}
+
+static size_t skip_ws_pos(const std::string & s, size_t pos) {
+    while (pos < s.size() && (s[pos] == ' ' || s[pos] == '\t' || s[pos] == '\r' || s[pos] == '\n')) {
+        pos++;
+    }
+    return pos;
+}
+
+// Finds the matching '}' or ']' starting at open_pos, respecting JSON strings.
+static size_t find_json_end(const std::string & s, size_t open_pos) {
+    if (open_pos >= s.size()) { return std::string::npos; }
+    const char open_ch = s[open_pos];
+    if (open_ch != '{' && open_ch != '[') { return std::string::npos; }
+    int depth = 0;
+    bool in_str = false;
+    bool esc = false;
+    for (size_t i = open_pos; i < s.size(); i++) {
+        const char c = s[i];
+        if (in_str) {
+            if (esc) { esc = false; }
+            else if (c == '\\') { esc = true; }
+            else if (c == '"') { in_str = false; }
+            continue;
+        }
+        if (c == '"') { in_str = true; }
+        else if (c == '{' || c == '[') { depth++; }
+        else if (c == '}' || c == ']') {
+            depth--;
+            if (depth == 0) { return i; }
+        }
+    }
+    return std::string::npos;
+}
+
+// Reads a JSON string starting at quote_pos ('"'), returning unescaped content.
+static bool read_json_string(const std::string & s, size_t quote_pos, std::string & out, size_t & next_pos) {
+    if (quote_pos >= s.size() || s[quote_pos] != '"') { return false; }
+    out.clear();
+    size_t i = quote_pos + 1;
+    while (i < s.size()) {
+        const char c = s[i++];
+        if (c == '"') {
+            next_pos = i;
+            return true;
+        }
+        if (c == '\\' && i < s.size()) {
+            const char e = s[i++];
+            switch (e) {
+                case '"':  out += '"';  break;
+                case '\\': out += '\\'; break;
+                case '/':  out += '/';  break;
+                case 'b':  out += '\b'; break;
+                case 'f':  out += '\f'; break;
+                case 'n':  out += '\n'; break;
+                case 'r':  out += '\r'; break;
+                case 't':  out += '\t'; break;
+                default:   out += e;    break;
+            }
+        } else {
+            out += c;
+        }
+    }
+    return false;
+}
+
+// Checks the tool's JSON schema in g_tools for a parameter's declared "type".
+static std::string schema_param_type(const std::string & tool_name, const std::string & param_name) {
+    for (const auto & t : g_tools) {
+        if (t.name != tool_name) { continue; }
+        const std::string needle = "\"" + param_name + "\"";
+        size_t pos = t.parameters.find(needle);
+        if (pos == std::string::npos) { return ""; }
+        pos = t.parameters.find('{', pos + needle.size());
+        if (pos == std::string::npos) { return ""; }
+        const size_t end = find_json_end(t.parameters, pos);
+        if (end == std::string::npos) { return ""; }
+        const std::string sub = t.parameters.substr(pos, end - pos + 1);
+        const size_t tpos = sub.find("\"type\"");
+        if (tpos == std::string::npos) { return ""; }
+        const size_t q1 = sub.find('"', tpos + 6);
+        if (q1 == std::string::npos) { return ""; }
+        std::string val;
+        size_t next = 0;
+        if (read_json_string(sub, q1, val, next)) { return val; }
         return "";
-    } else {
-        out = raw;
+    }
+    return "";
+}
+
+static bool looks_like_json_number(const std::string & v) {
+    if (v.empty()) { return false; }
+    size_t i = (v[0] == '-') ? 1 : 0;
+    if (i >= v.size() || !std::isdigit((unsigned char) v[i])) { return false; }
+    bool has_dot = false;
+    for (; i < v.size(); i++) {
+        if (v[i] == '.' && !has_dot) { has_dot = true; }
+        else if (!std::isdigit((unsigned char) v[i])) { return false; }
+    }
+    return true;
+}
+
+static std::string format_arg_json(const std::string & tool_name,
+                                   const std::string & key,
+                                   const std::string & raw_val) {
+    const std::string v = trim_ws(raw_val);
+    const std::string expected = schema_param_type(tool_name, key);
+
+    if (expected == "array") {
+        if (v.size() >= 2 && v.front() == '[' && v.back() == ']') {
+            return v;
+        }
+        if (v.empty()) { return "[]"; }
+        return "[\"" + json_escape(v) + "\"]";
+    }
+    if (expected == "string") {
+        if (v.size() >= 2 && v.front() == '"' && v.back() == '"') {
+            std::string inner;
+            size_t next = 0;
+            if (read_json_string(v, 0, inner, next) && next == v.size()) {
+                return v;
+            }
+        }
+        return "\"" + json_escape(v) + "\"";
     }
 
-    const char * ws = " \t\r\n";
-    const size_t first = out.find_first_not_of(ws);
-    if (first == std::string::npos) { return ""; }
-    const size_t last = out.find_last_not_of(ws);
-    return out.substr(first, last - first + 1);
+    if (v == "true" || v == "false" || v == "null" || looks_like_json_number(v)) {
+        return v;
+    }
+    if (v.size() >= 2 && ((v.front() == '{' && v.back() == '}') ||
+                          (v.front() == '[' && v.back() == ']'))) {
+        return v;
+    }
+    if (v.size() >= 2 && v.front() == '"' && v.back() == '"') {
+        std::string inner;
+        size_t next = 0;
+        if (read_json_string(v, 0, inner, next) && next == v.size()) {
+            return v;
+        }
+    }
+    return "\"" + json_escape(v) + "\"";
+}
+
+static bool parse_json_tool_call(const std::string & obj, common_chat_tool_call & out) {
+    const size_t npos = obj.find("\"name\"");
+    if (npos == std::string::npos) { return false; }
+    const size_t colon = obj.find(':', npos + 6);
+    if (colon == std::string::npos) { return false; }
+    const size_t q = skip_ws_pos(obj, colon + 1);
+    size_t next = 0;
+    if (!read_json_string(obj, q, out.name, next) || out.name.empty()) { return false; }
+
+    size_t apos = obj.find("\"arguments\"");
+    size_t key_len = 11;
+    if (apos == std::string::npos) {
+        apos = obj.find("\"parameters\"");
+        key_len = 12;
+    }
+    if (apos == std::string::npos) {
+        out.arguments = "{}";
+        return true;
+    }
+    const size_t acolon = obj.find(':', apos + key_len);
+    if (acolon == std::string::npos) {
+        out.arguments = "{}";
+        return true;
+    }
+    const size_t val_pos = skip_ws_pos(obj, acolon + 1);
+    if (val_pos < obj.size() && obj[val_pos] == '{') {
+        const size_t end = find_json_end(obj, val_pos);
+        if (end != std::string::npos) {
+            out.arguments = obj.substr(val_pos, end - val_pos + 1);
+            return true;
+        }
+    } else if (val_pos < obj.size() && obj[val_pos] == '"') {
+        std::string s;
+        if (read_json_string(obj, val_pos, s, next)) {
+            out.arguments = s.empty() ? "{}" : s;
+            return true;
+        }
+    }
+    out.arguments = "{}";
+    return true;
+}
+
+static bool parse_xml_tool_call(const std::string & body, common_chat_tool_call & out) {
+    const std::string trimmed = trim_ws(body);
+    if (trimmed.empty()) { return false; }
+
+    // Variant 1: <function=name><parameter=k>v</parameter></function>
+    const size_t fpos = trimmed.find("<function=");
+    if (fpos != std::string::npos) {
+        const size_t fgt = trimmed.find('>', fpos + 10);
+        if (fgt == std::string::npos) { return false; }
+        out.name = trim_ws(trimmed.substr(fpos + 10, fgt - (fpos + 10)));
+        if (out.name.empty()) { return false; }
+
+        std::string args = "{";
+        bool first = true;
+        size_t pos = fgt + 1;
+        while (pos < trimmed.size()) {
+            const size_t pstart = trimmed.find("<parameter=", pos);
+            if (pstart == std::string::npos) { break; }
+            const size_t pgt = trimmed.find('>', pstart + 11);
+            if (pgt == std::string::npos) { break; }
+            const std::string key = trim_ws(trimmed.substr(pstart + 11, pgt - (pstart + 11)));
+            const size_t pend = trimmed.find("</parameter>", pgt + 1);
+            if (pend == std::string::npos) { break; }
+            const std::string val = trimmed.substr(pgt + 1, pend - (pgt + 1));
+            if (!key.empty()) {
+                if (!first) { args += ","; }
+                args += "\"" + json_escape(key) + "\":" + format_arg_json(out.name, key, val);
+                first = false;
+            }
+            pos = pend + 12;
+        }
+        args += "}";
+        out.arguments = args;
+        return true;
+    }
+
+    // Variant 2: name<arg_key>k</arg_key><arg_value>v</arg_value> (Spark / Qwen3-Coder)
+    const size_t first_tag = trimmed.find('<');
+    if (first_tag == std::string::npos) {
+        out.name = trimmed;
+        out.arguments = "{}";
+        return !out.name.empty();
+    }
+    out.name = trim_ws(trimmed.substr(0, first_tag));
+    if (out.name.empty()) { return false; }
+
+    std::string args = "{";
+    bool first = true;
+    size_t pos = first_tag;
+    while (pos < trimmed.size()) {
+        const size_t kstart = trimmed.find("<arg_key>", pos);
+        if (kstart == std::string::npos) { break; }
+        const size_t kend = trimmed.find("</arg_key>", kstart + 9);
+        if (kend == std::string::npos) { break; }
+        const std::string key = trim_ws(trimmed.substr(kstart + 9, kend - (kstart + 9)));
+
+        const size_t vstart = trimmed.find("<arg_value>", kend + 10);
+        if (vstart == std::string::npos) { break; }
+        const size_t vend = trimmed.find("</arg_value>", vstart + 11);
+        if (vend == std::string::npos) { break; }
+        const std::string val = trimmed.substr(vstart + 11, vend - (vstart + 11));
+
+        if (!key.empty()) {
+            if (!first) { args += ","; }
+            args += "\"" + json_escape(key) + "\":" + format_arg_json(out.name, key, val);
+            first = false;
+        }
+        pos = vend + 12;
+    }
+    args += "}";
+    out.arguments = args;
+    return true;
+}
+
+static void extract_thinking(const std::string & raw, std::string & reasoning, std::string & body) {
+    // 1) Gemma: <|channel>thought ... <channel|>
+    const size_t ch_end = raw.rfind("<channel|>");
+    if (ch_end != std::string::npos) {
+        const size_t ch_start = raw.find("<|channel>");
+        if (ch_start != std::string::npos && ch_start < ch_end) {
+            size_t r_start = ch_start + 10;
+            if (raw.compare(r_start, 7, "thought") == 0) { r_start += 7; }
+            reasoning = trim_ws(raw.substr(r_start, ch_end - r_start));
+        }
+        body = raw.substr(ch_end + 10);
+        return;
+    }
+    const size_t ch_start = raw.find("<|channel>");
+    if (ch_start != std::string::npos) {
+        size_t r_start = ch_start + 10;
+        if (raw.compare(r_start, 7, "thought") == 0) { r_start += 7; }
+        reasoning = trim_ws(raw.substr(r_start));
+        body = "";
+        return;
+    }
+
+    // 2) Spark / Qwen / DeepSeek / general reasoning tags
+    const char * pairs[][2] = {
+        {"<think>", "</think>"},
+        {"<thought>", "</thought>"},
+        {"<|begin_of_thought|>", "<|end_of_thought|>"},
+    };
+    for (const auto & p : pairs) {
+        const std::string open_tag  = p[0];
+        const std::string close_tag = p[1];
+        const size_t end_pos = raw.rfind(close_tag);
+        if (end_pos != std::string::npos) {
+            size_t start_pos = raw.find(open_tag);
+            if (start_pos != std::string::npos && start_pos < end_pos) {
+                start_pos += open_tag.size();
+            } else {
+                start_pos = 0;
+            }
+            reasoning = trim_ws(raw.substr(start_pos, end_pos - start_pos));
+            body = raw.substr(end_pos + close_tag.size());
+            return;
+        }
+        const size_t open_pos = raw.find(open_tag);
+        if (open_pos != std::string::npos) {
+            reasoning = trim_ws(raw.substr(open_pos + open_tag.size()));
+            body = raw.substr(0, open_pos);
+            return;
+        }
+    }
+
+    body = raw;
+}
+
+static bool has_unparsed_markers(const std::string & s) {
+    return s.find("<tool_call>") != std::string::npos ||
+           s.find("[TOOL_CALLS]") != std::string::npos ||
+           s.find("<|python_tag|>") != std::string::npos ||
+           s.find("</think>") != std::string::npos ||
+           s.find("<think>") != std::string::npos ||
+           s.find("<|channel>") != std::string::npos;
+}
+
+// Universal fallback parser used when session->finish() throws or leaves raw
+// thinking/tool-call markers unparsed. Works for Gemma, Spark, Qwen, DeepSeek,
+// Llama, and Mistral tool/thinking formats.
+static common_chat_msg fallback_parse_reply(const std::string & raw) {
+    common_chat_msg msg;
+    std::string body;
+    extract_thinking(raw, msg.reasoning_content, body);
+
+    // 1) <tool_call>...</tool_call> (Spark XML, Qwen/Hermes JSON, or array)
+    std::string clean_content;
+    size_t pos = 0;
+    while (pos < body.size()) {
+        const size_t tstart = body.find("<tool_call>", pos);
+        if (tstart == std::string::npos) {
+            clean_content += body.substr(pos);
+            break;
+        }
+        clean_content += body.substr(pos, tstart - pos);
+        const size_t inner_start = tstart + 11;
+        const size_t tend = body.find("</tool_call>", inner_start);
+        const std::string block = (tend != std::string::npos)
+            ? trim_ws(body.substr(inner_start, tend - inner_start))
+            : trim_ws(body.substr(inner_start));
+
+        if (!block.empty() && block.front() == '{') {
+            common_chat_tool_call c;
+            if (parse_json_tool_call(block, c)) { msg.tool_calls.push_back(c); }
+        } else if (!block.empty() && block.front() == '[') {
+            size_t p = 1;
+            while (p < block.size()) {
+                p = block.find('{', p);
+                if (p == std::string::npos) { break; }
+                const size_t oend = find_json_end(block, p);
+                if (oend == std::string::npos) { break; }
+                common_chat_tool_call c;
+                if (parse_json_tool_call(block.substr(p, oend - p + 1), c)) {
+                    msg.tool_calls.push_back(c);
+                }
+                p = oend + 1;
+            }
+        } else {
+            common_chat_tool_call c;
+            if (parse_xml_tool_call(block, c)) { msg.tool_calls.push_back(c); }
+        }
+
+        if (tend == std::string::npos) { break; }
+        pos = tend + 12;
+    }
+
+    // 2) [TOOL_CALLS] or <|python_tag|> (Mistral / Llama)
+    if (msg.tool_calls.empty()) {
+        const char * prefixes[] = {"[TOOL_CALLS]", "<|python_tag|>"};
+        for (const char * pref : prefixes) {
+            const std::string pstr = pref;
+            const size_t ppos = clean_content.find(pstr);
+            if (ppos != std::string::npos) {
+                const std::string after = trim_ws(clean_content.substr(ppos + pstr.size()));
+                clean_content = clean_content.substr(0, ppos);
+                if (!after.empty() && after.front() == '[') {
+                    size_t p = 1;
+                    while (p < after.size()) {
+                        p = after.find('{', p);
+                        if (p == std::string::npos) { break; }
+                        const size_t oend = find_json_end(after, p);
+                        if (oend == std::string::npos) { break; }
+                        common_chat_tool_call c;
+                        if (parse_json_tool_call(after.substr(p, oend - p + 1), c)) {
+                            msg.tool_calls.push_back(c);
+                        }
+                        p = oend + 1;
+                    }
+                } else if (!after.empty() && after.front() == '{') {
+                    const size_t oend = find_json_end(after, 0);
+                    if (oend != std::string::npos) {
+                        common_chat_tool_call c;
+                        if (parse_json_tool_call(after.substr(0, oend + 1), c)) {
+                            msg.tool_calls.push_back(c);
+                        }
+                    }
+                }
+                break;
+            }
+        }
+    }
+
+    msg.content = trim_ws(clean_content);
+    return msg;
 }
 
 static jbyteArray to_jbytes(JNIEnv * env, const std::string & s) {
@@ -270,14 +689,6 @@ static jbyteArray to_jbytes(JNIEnv * env, const std::string & s) {
         env->SetByteArrayRegion(arr, 0, (jsize) s.size(), reinterpret_cast<const jbyte *>(s.data()));
     }
     return arr;
-}
-
-static std::string trim_ws(const std::string & s) {
-    const char * ws = " \t\r\n";
-    const size_t first = s.find_first_not_of(ws);
-    if (first == std::string::npos) { return ""; }
-    const size_t last = s.find_last_not_of(ws);
-    return s.substr(first, last - first + 1);
 }
 
 static void reset_kv() {
@@ -1115,9 +1526,11 @@ Java_com_haven_chat_LlamaBridge_generate(JNIEnv * env, jobject, jbyteArray jtext
         LOGE("final parse failed: %s", e.what());
         parsed = false;
     }
-    if (!parsed) {
-        final_msg = common_chat_msg();
-        final_msg.content = final_answer_only(raw);        // fallback: marker based split
+    if (!parsed || (final_msg.tool_calls.empty() && has_unparsed_markers(final_msg.content))) {
+        common_chat_msg fb = fallback_parse_reply(raw);
+        if (!parsed || !fb.tool_calls.empty() || !fb.reasoning_content.empty()) {
+            final_msg = fb;
+        }
     }
 
     g_last.content   = trim_ws(final_msg.content);
