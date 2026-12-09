@@ -1,26 +1,37 @@
 // =====================================================================
 // SettingsScreen.kt  (app/src/main/java/com/haven/chat/ui/settings/)
-// WHAT: The settings screen:
-//         top bar:  [back]  Settings            [Save & Reload]
-//         card:     Model Configuration (threads, context, thinking,
-//                   auto-name chats, memory thinking, memory search,
-//                   heavy search)
-//         card:     Heavy search models (only when heavy search is ON)
-//         card:     Model: MAIN model + LiteRT-LM backend (for .litertlm)
-//         button:   Load Model
-//         card:     Inference Parameters
-//         card:     System Prompt Editor
-//         card:     Memory Prompt Editor
+// WHAT: The settings screen, REDESIGNED so it is not one long messy list.
+//
+//   top bar:   [back]  Settings                       [Save & Reload]
+//   card:      MAIN MODEL (always visible): status badge, model picker,
+//              LiteRT-LM backend (only for .litertlm), [Manage] [Load model]
+//   tabs:      [ Compute ] [ Memory ] [ Prompts ]
+//
+//     Compute  -> Model configuration (threads, context window, reasoning,
+//                 max reply length) and Inference parameters (a clean
+//                 read-only grid, or your own values when the switch is on)
+//     Memory   -> Chat & memory switches, and the heavy search models
+//                 (only when Heavy search is ON)
+//     Prompts  -> System prompt + stop sequence, and the Memory prompt
+//
+// NOTHING ELSE CHANGED: same AppSettings, same constants, same function
+//   signature. Only this file needs to be replaced.
+//   All the settings still live in ONE draft, so switching tabs never
+//   loses what you typed. Nothing is saved until you press Save & Reload
+//   (or Load model).
 // =====================================================================
 package com.haven.chat.ui.settings
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -31,19 +42,28 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.Psychology
+import androidx.compose.material.icons.outlined.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -61,15 +81,24 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.haven.chat.data.ModelFormat
 import com.haven.chat.data.ModelStore
@@ -197,6 +226,23 @@ private fun recommendedText(facts: Map<String, String>): String {
     return parts.joinToString(", ")
 }
 
+// The words shown in the status badge of the Main model card.
+private fun engineBadgeText(state: EngineManager.State): String = when (state) {
+    EngineManager.State.NOT_LOADED -> "Not loaded"
+    EngineManager.State.LOADING -> "Loading..."
+    EngineManager.State.READY -> "Ready"
+    EngineManager.State.THINKING -> "Answering..."
+    EngineManager.State.NAMING -> "Naming chat..."
+    EngineManager.State.MEMORIZING -> "Saving memories..."
+    EngineManager.State.ERROR -> "Error"
+}
+
+// The three tabs, in order.
+private val TAB_LABELS = listOf("Compute", "Memory", "Prompts")
+
+// =====================================================================
+// THE SCREEN
+// =====================================================================
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
@@ -206,6 +252,7 @@ fun SettingsScreen(
     onLoadModel: (AppSettings) -> Unit,
     onManageModels: () -> Unit
 ) {
+    // ONE draft for all tabs: nothing is lost when you switch tabs.
     var draft by remember { mutableStateOf(initial) }
     var maxReplyText by remember { mutableStateOf(initial.maxReplyTokens.toString()) }
 
@@ -215,6 +262,9 @@ fun SettingsScreen(
     var minPText by remember { mutableStateOf(fmtNum(initial.minP)) }
     var repeatText by remember { mutableStateOf(fmtNum(initial.repeatPenalty)) }
     var seedText by remember { mutableStateOf(fmtSeed(initial.seed)) }
+
+    // Which tab is open (0 = Compute, 1 = Memory, 2 = Prompts).
+    var tab by rememberSaveable { mutableStateOf(0) }
 
     val context = LocalContext.current
     val modelStore = remember { ModelStore(context) }
@@ -230,8 +280,10 @@ fun SettingsScreen(
     val contextMax = EngineManager.modelContextMax
     val effortLevels = EngineManager.modelEffortLevels
 
+    val scheme = MaterialTheme.colorScheme
+
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = scheme.background,
         topBar = {
             TopAppBar(
                 title = { Text("Settings", style = MaterialTheme.typography.titleLarge) },
@@ -241,14 +293,24 @@ fun SettingsScreen(
                     }
                 },
                 actions = {
-                    TextButton(onClick = { onSaveAndReload(draft) }) {
-                        Text("Save & Reload")
+                    FilledTonalButton(
+                        onClick = { onSaveAndReload(draft) },
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                        modifier = Modifier.padding(end = 8.dp)
+                    ) {
+                        Icon(
+                            Icons.Filled.Refresh,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Save & Reload", style = MaterialTheme.typography.labelLarge)
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background,
-                    titleContentColor = MaterialTheme.colorScheme.onBackground,
-                    navigationIconContentColor = MaterialTheme.colorScheme.onBackground
+                    containerColor = scheme.background,
+                    titleContentColor = scheme.onBackground,
+                    navigationIconContentColor = scheme.onBackground
                 )
             )
         }
@@ -263,632 +325,581 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
 
-            // ================= MODEL CONFIGURATION =================
-            SettingsCard(title = "Model Configuration") {
+            // ================= MAIN MODEL (always visible) =================
+            MainModelCard(
+                modelPath = draft.modelPath,
+                models = storedModels,
+                isLiteRt = isLiteRtMain,
+                mainExists = mainExists,
+                engineState = engineState,
+                errorText = EngineManager.errorMessage,
+                backendId = draft.liteRtBackend,
+                onPickModel = { draft = draft.copy(modelPath = it) },
+                onPickBackend = { draft = draft.copy(liteRtBackend = it) },
+                onManage = onManageModels,
+                onLoad = { onLoadModel(draft) }
+            )
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text("Threads", style = MaterialTheme.typography.bodyMedium)
-                    Text(
-                        text = "${draft.threads}",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-                Slider(
-                    value = draft.threads.toFloat(),
-                    onValueChange = { draft = draft.copy(threads = it.roundToInt()) },
-                    valueRange = 1f..6f,
-                    steps = 4
-                )
+            // ================= TABS =================
+            TabSwitcher(labels = TAB_LABELS, selected = tab, onSelect = { tab = it })
 
-                Text("Context window", style = MaterialTheme.typography.bodyMedium)
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    CONTEXT_SIZES
-                        .filter { contextMax == null || it <= contextMax || it == draft.contextSize }
-                        .forEach { size ->
-                            FilterChip(
-                                selected = draft.contextSize == size,
-                                onClick = { draft = draft.copy(contextSize = size) },
-                                label = { Text("$size") }
+            when (tab) {
+
+                // =============================================================
+                // TAB 1: COMPUTE
+                // =============================================================
+                0 -> {
+                    SettingsCard(title = "Model configuration") {
+
+                        // ---- Threads ----
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            FieldHeader("Threads") { ValuePill("${draft.threads}") }
+                            Slider(
+                                value = draft.threads.toFloat(),
+                                onValueChange = { draft = draft.copy(threads = it.roundToInt()) },
+                                valueRange = 1f..6f,
+                                steps = 4
                             )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                for (n in 1..6) {
+                                    Text(
+                                        text = "$n",
+                                        style = MaterialTheme.typography.bodySmall
+                                            .copy(fontFamily = FontFamily.Monospace),
+                                        color = scheme.onSurfaceVariant
+                                    )
+                                }
+                            }
                         }
-                }
-                if (contextMax != null && draft.contextSize > contextMax) {
-                    Text(
-                        text = "This model was trained for up to $contextMax tokens. " +
-                                "A larger window can give poor answers.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error
-                    )
-                }
-                if (draft.contextSize >= 16384) {
-                    Text(
-                        text = "${draft.contextSize} needs a phone with a lot of free RAM. " +
-                                "The app may be closed by Android.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error
-                    )
-                } else if (draft.contextSize == 8192) {
-                    Text(
-                        text = "8192 uses much more RAM. The app may be closed by Android.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error
-                    )
-                }
 
-                Text("Reasoning", style = MaterialTheme.typography.bodyMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = draft.thinkingEnabled,
-                        onClick = { draft = draft.copy(thinkingEnabled = true) },
-                        label = { Text("Thinking ON") }
-                    )
-                    FilterChip(
-                        selected = !draft.thinkingEnabled,
-                        onClick = { draft = draft.copy(thinkingEnabled = false) },
-                        label = { Text("Standard") }
-                    )
-                }
-                if (EngineManager.modelHasThinking == false) {
-                    Text(
-                        text = "This model's chat template does not seem to have a thinking mode.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+                        SectionDivider()
 
-                if (draft.thinkingEnabled && effortLevels.isNotEmpty()) {
-                    Text("Thinking level", style = MaterialTheme.typography.bodyMedium)
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        FilterChip(
-                            selected = draft.reasoningEffort.isEmpty(),
-                            onClick = { draft = draft.copy(reasoningEffort = "") },
-                            label = { Text("Model default") }
-                        )
-                        effortLevels.forEach { level ->
-                            FilterChip(
-                                selected = draft.reasoningEffort == level,
-                                onClick = { draft = draft.copy(reasoningEffort = level) },
-                                label = { Text(level.replaceFirstChar { it.uppercase() }) }
-                            )
+                        // ---- Context window ----
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FieldHeader("Context window") {
+                                Text(
+                                    "tokens",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = scheme.onSurfaceVariant
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                CONTEXT_SIZES
+                                    .filter { contextMax == null || it <= contextMax || it == draft.contextSize }
+                                    .forEach { size ->
+                                        ChoiceChip(
+                                            label = "${size / 1024}K",
+                                            selected = draft.contextSize == size,
+                                            onClick = { draft = draft.copy(contextSize = size) },
+                                            modifier = Modifier.weight(1f),
+                                            shape = RoundedCornerShape(8.dp),
+                                            horizontalPadding = 4.dp,
+                                            mono = true
+                                        )
+                                    }
+                            }
+                            if (contextMax != null && draft.contextSize > contextMax) {
+                                NoticeBox(
+                                    "This model was trained for up to $contextMax tokens. " +
+                                            "A larger window can give poor answers."
+                                )
+                            }
+                            if (draft.contextSize >= 8192) {
+                                NoticeBox(
+                                    "${draft.contextSize} tokens uses much more RAM. " +
+                                            "Android may close the app in the background."
+                                )
+                            }
                         }
-                    }
-                    Text(
-                        text = "Higher levels think longer and write more tokens. " +
-                                "If an answer stops early, raise Max reply length below.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                if (draft.thinkingEnabled && draft.reasoningEffort.isNotEmpty() &&
-                    facts.isNotEmpty() && draft.reasoningEffort !in effortLevels
-                ) {
-                    Text(
-                        text = "This model does not use the level \"${draft.reasoningEffort}\". " +
-                                "Its default level is used.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
 
-                val replyNumber = maxReplyText.toIntOrNull()
-                val replyError = replyNumber == null ||
-                        replyNumber < MIN_REPLY_TOKENS || replyNumber > MAX_REPLY_TOKENS
-                OutlinedTextField(
-                    value = maxReplyText,
-                    onValueChange = { raw ->
-                        val digits = raw.filter { it.isDigit() }.take(5)
-                        maxReplyText = digits
-                        val n = digits.toIntOrNull()
-                        if (n != null && n in MIN_REPLY_TOKENS..MAX_REPLY_TOKENS) {
-                            draft = draft.copy(maxReplyTokens = n)
+                        SectionDivider()
+
+                        // ---- Reasoning ----
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FieldHeader("Reasoning")
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                ChoiceChip(
+                                    label = "Thinking ON",
+                                    selected = draft.thinkingEnabled,
+                                    onClick = { draft = draft.copy(thinkingEnabled = true) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                ChoiceChip(
+                                    label = "Standard",
+                                    selected = !draft.thinkingEnabled,
+                                    onClick = { draft = draft.copy(thinkingEnabled = false) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            if (EngineManager.modelHasThinking == false) {
+                                HintText("This model's chat template does not seem to have a thinking mode.")
+                            }
+
+                            if (draft.thinkingEnabled && effortLevels.isNotEmpty()) {
+                                Text(
+                                    "Thinking level",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = scheme.onSurface,
+                                    modifier = Modifier.padding(top = 4.dp)
+                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    ChoiceChip(
+                                        label = "Model default",
+                                        selected = draft.reasoningEffort.isEmpty(),
+                                        onClick = { draft = draft.copy(reasoningEffort = "") }
+                                    )
+                                    effortLevels.forEach { level ->
+                                        ChoiceChip(
+                                            label = level.replaceFirstChar { it.uppercase() },
+                                            selected = draft.reasoningEffort == level,
+                                            onClick = { draft = draft.copy(reasoningEffort = level) }
+                                        )
+                                    }
+                                }
+                                HintText(
+                                    "Higher levels think longer and write more tokens. " +
+                                            "If an answer stops early, raise Max reply length below."
+                                )
+                            }
+                            if (draft.thinkingEnabled && draft.reasoningEffort.isNotEmpty() &&
+                                facts.isNotEmpty() && draft.reasoningEffort !in effortLevels
+                            ) {
+                                HintText(
+                                    "This model does not use the level \"${draft.reasoningEffort}\". " +
+                                            "Its default level is used."
+                                )
+                            }
                         }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Max reply length (tokens)") },
-                    singleLine = true,
-                    isError = replyError,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    supportingText = {
-                        Text(
+
+                        SectionDivider()
+
+                        // ---- Max reply length ----
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            val replyNumber = maxReplyText.toIntOrNull()
+                            val replyError = replyNumber == null ||
+                                    replyNumber < MIN_REPLY_TOKENS || replyNumber > MAX_REPLY_TOKENS
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    "Max reply length",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = scheme.onSurface
+                                )
+                                CompactNumberBox(
+                                    text = maxReplyText,
+                                    onText = { raw ->
+                                        val digits = raw.filter { it.isDigit() }.take(5)
+                                        maxReplyText = digits
+                                        val n = digits.toIntOrNull()
+                                        if (n != null && n in MIN_REPLY_TOKENS..MAX_REPLY_TOKENS) {
+                                            draft = draft.copy(maxReplyTokens = n)
+                                        }
+                                    },
+                                    isError = replyError,
+                                    suffix = "tok",
+                                    modifier = Modifier.width(132.dp)
+                                )
+                            }
                             if (replyError) {
-                                "Enter a number from $MIN_REPLY_TOKENS to $MAX_REPLY_TOKENS."
+                                Text(
+                                    "Enter a number from $MIN_REPLY_TOKENS to $MAX_REPLY_TOKENS.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = scheme.error
+                                )
                             } else {
-                                "Thinking counts too. Longer replies take longer to write."
+                                HintText("Thinking tokens count too. Longer replies take longer to write.")
+                            }
+                        }
+                    }
+
+                    // ---------------- Inference parameters ----------------
+                    SettingsCard(title = "Inference parameters") {
+                        if (facts.isEmpty()) {
+                            HintText("Load a model to read its embedded defaults.")
+                        } else {
+                            val line = modelFactsLine(facts)
+                            if (line.isNotEmpty()) HintText(line)
+                            val recommended = recommendedText(facts)
+                            HintText(
+                                if (recommended.isEmpty()) {
+                                    "This model file has no recommended values, so the built-in ones are used."
+                                } else {
+                                    "This model file recommends: $recommended."
+                                }
+                            )
+                        }
+
+                        SwitchRow(
+                            title = "Use my own values",
+                            description = "OFF uses the model's recommended values.",
+                            checked = draft.samplingCustom,
+                            onCheckedChange = { on ->
+                                if (on) {
+                                    val e = SettingsViewModel.samplingOf(
+                                        draft.copy(samplingCustom = false), facts
+                                    )
+                                    val t = e.temp.coerceIn(MIN_TEMPERATURE, MAX_TEMPERATURE)
+                                    val k = e.topK.coerceIn(MIN_TOP_K, MAX_TOP_K)
+                                    val p = e.topP.coerceIn(MIN_TOP_P, MAX_TOP_P)
+                                    val m = e.minP.coerceIn(MIN_MIN_P, MAX_MIN_P)
+                                    val r = e.repeatPenalty.coerceIn(MIN_REPEAT_PENALTY, MAX_REPEAT_PENALTY)
+                                    draft = draft.copy(
+                                        samplingCustom = true,
+                                        temperature = t,
+                                        topK = k,
+                                        topP = p,
+                                        minP = m,
+                                        repeatPenalty = r
+                                    )
+                                    tempText = fmtNum(t)
+                                    topKText = k.toString()
+                                    topPText = fmtNum(p)
+                                    minPText = fmtNum(m)
+                                    repeatText = fmtNum(r)
+                                    seedText = fmtSeed(draft.seed)
+                                } else {
+                                    draft = draft.copy(samplingCustom = false)
+                                }
                             }
                         )
-                    }
-                )
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Auto-name chats", style = MaterialTheme.typography.bodyMedium)
-                        Text(
-                            text = "Gemma writes a short title after the first answer.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Switch(
-                        checked = draft.autoNameChats,
-                        onCheckedChange = { draft = draft.copy(autoNameChats = it) }
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Memory thinking", style = MaterialTheme.typography.bodyMedium)
-                        Text(
-                            text = "Gemma thinks when it looks for your personal messages. " +
-                                    "More accurate, but slower.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Switch(
-                        checked = draft.memoryThinking,
-                        onCheckedChange = { draft = draft.copy(memoryThinking = it) }
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Memory search", style = MaterialTheme.typography.bodyMedium)
-                        Text(
-                            text = "Gemma may look up your saved memories when you ask " +
-                                    "about your own past.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Switch(
-                        checked = draft.memorySearch,
-                        onCheckedChange = { draft = draft.copy(memorySearch = it) }
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Heavy search", style = MaterialTheme.typography.bodyMedium)
-                        Text(
-                            text = "Deep memory search with two search models. More exact, " +
-                                    "but slower: the main model is loaded again for each search.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Switch(
-                        checked = draft.heavySearch,
-                        onCheckedChange = { draft = draft.copy(heavySearch = it) }
-                    )
-                }
-            }
-
-            // ================= STEP 7: HEAVY SEARCH MODELS =================
-            if (draft.heavySearch) {
-                SettingsCard(title = "Heavy search models") {
-                    Text(
-                        text = if (isLiteRtMain) {
-                            "Choose two GGUF search models. Heavy search temporarily unloads " +
-                                    "your LiteRT-LM model, runs the GGUF search models, then reloads it."
+                        if (!draft.samplingCustom) {
+                            // ---- clean read-only grid ----
+                            val e = SettingsViewModel.samplingOf(draft, facts)
+                            val items = ArrayList<Pair<String, String>>()
+                            items.add("Temp" to fmtNum(e.temp))
+                            items.add("Top-K" to e.topK.toString())
+                            items.add("Top-P" to fmtNum(e.topP))
+                            if (!isLiteRtMain) {
+                                items.add("Min-P" to fmtNum(e.minP))
+                                items.add("Repeat" to fmtNum(e.repeatPenalty))
+                            }
+                            items.add("Seed" to (if (e.seed < 0) "Random" else e.seed.toString()))
+                            ParamGrid(items)
                         } else {
-                            "Choose the two GGUF search models from the models you added. " +
-                                    "Heavy search stays off until both are chosen."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                            // ---- your own values, two fields per row ----
+                            val seedField: @Composable (Modifier) -> Unit = { m ->
+                                val seedNum = if (seedText.isEmpty()) -1 else seedText.toIntOrNull()
+                                val seedError = seedNum == null || seedNum < MIN_SEED || seedNum > MAX_SEED
+                                NumberField(
+                                    label = "Seed",
+                                    text = seedText,
+                                    onText = { raw ->
+                                        seedText = raw
+                                        val n = if (raw.isEmpty()) -1 else raw.toIntOrNull()
+                                        if (n != null && n in MIN_SEED..MAX_SEED) {
+                                            draft = draft.copy(seed = n)
+                                        }
+                                    },
+                                    isError = seedError,
+                                    error = "Empty or a number",
+                                    decimal = false,
+                                    modifier = m
+                                )
+                            }
 
-                    ModelPicker(
-                        label = "Embedder (bge-m3 GGUF)",
-                        currentPath = draft.embedderPath,
-                        models = ggufModels,
-                        allowNone = true,
-                        onPick = { draft = draft.copy(embedderPath = it) }
-                    )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                val tempNum = tempText.replace(',', '.').toFloatOrNull()
+                                val tempError = tempNum == null ||
+                                        tempNum < MIN_TEMPERATURE || tempNum > MAX_TEMPERATURE
+                                NumberField(
+                                    label = "Temperature",
+                                    text = tempText,
+                                    onText = { raw ->
+                                        tempText = raw
+                                        val n = raw.replace(',', '.').toFloatOrNull()
+                                        if (n != null && n >= MIN_TEMPERATURE && n <= MAX_TEMPERATURE) {
+                                            draft = draft.copy(temperature = n)
+                                        }
+                                    },
+                                    isError = tempError,
+                                    error = "${fmtNum(MIN_TEMPERATURE)} to ${fmtNum(MAX_TEMPERATURE)}",
+                                    decimal = true,
+                                    modifier = Modifier.weight(1f)
+                                )
 
-                    ModelPicker(
-                        label = "Reranker (bge-reranker-v2-m3 GGUF)",
-                        currentPath = draft.rerankerPath,
-                        models = ggufModels,
-                        allowNone = true,
-                        onPick = { draft = draft.copy(rerankerPath = it) }
-                    )
-                }
-            }
+                                val topKNum = topKText.toIntOrNull()
+                                val topKError = topKNum == null || topKNum < MIN_TOP_K || topKNum > MAX_TOP_K
+                                NumberField(
+                                    label = "Top-k",
+                                    text = topKText,
+                                    onText = { raw ->
+                                        topKText = raw
+                                        val n = raw.toIntOrNull()
+                                        if (n != null && n in MIN_TOP_K..MAX_TOP_K) {
+                                            draft = draft.copy(topK = n)
+                                        }
+                                    },
+                                    isError = topKError,
+                                    error = "$MIN_TOP_K to $MAX_TOP_K",
+                                    decimal = false,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
 
-            // ================= MODEL (MAIN MODEL) =================
-            SettingsCard(title = "Model") {
-                ModelPicker(
-                    label = "Main model (GGUF or LiteRT-LM)",
-                    currentPath = draft.modelPath,
-                    models = storedModels,
-                    allowNone = false,
-                    onPick = { draft = draft.copy(modelPath = it) }
-                )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                val topPNum = topPText.replace(',', '.').toFloatOrNull()
+                                val topPError = topPNum == null || topPNum < MIN_TOP_P || topPNum > MAX_TOP_P
+                                NumberField(
+                                    label = "Top-p",
+                                    text = topPText,
+                                    onText = { raw ->
+                                        topPText = raw
+                                        val n = raw.replace(',', '.').toFloatOrNull()
+                                        if (n != null && n >= MIN_TOP_P && n <= MAX_TOP_P) {
+                                            draft = draft.copy(topP = n)
+                                        }
+                                    },
+                                    isError = topPError,
+                                    error = "${fmtNum(MIN_TOP_P)} to ${fmtNum(MAX_TOP_P)}",
+                                    decimal = true,
+                                    modifier = Modifier.weight(1f)
+                                )
 
-                if (isLiteRtMain) {
-                    Text("LiteRT-LM Backend", style = MaterialTheme.typography.bodyMedium)
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        LiteRtBackendMode.entries.forEach { mode ->
-                            FilterChip(
-                                selected = draft.liteRtBackend.equals(mode.id, ignoreCase = true),
-                                onClick = { draft = draft.copy(liteRtBackend = mode.id) },
-                                label = { Text(mode.label) }
+                                if (!isLiteRtMain) {
+                                    val minPNum = minPText.replace(',', '.').toFloatOrNull()
+                                    val minPError = minPNum == null || minPNum < MIN_MIN_P || minPNum > MAX_MIN_P
+                                    NumberField(
+                                        label = "Min-p",
+                                        text = minPText,
+                                        onText = { raw ->
+                                            minPText = raw
+                                            val n = raw.replace(',', '.').toFloatOrNull()
+                                            if (n != null && n >= MIN_MIN_P && n <= MAX_MIN_P) {
+                                                draft = draft.copy(minP = n)
+                                            }
+                                        },
+                                        isError = minPError,
+                                        error = "${fmtNum(MIN_MIN_P)} to ${fmtNum(MAX_MIN_P)}",
+                                        decimal = true,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                } else {
+                                    seedField(Modifier.weight(1f))
+                                }
+                            }
+
+                            if (!isLiteRtMain) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    val repeatNum = repeatText.replace(',', '.').toFloatOrNull()
+                                    val repeatError = repeatNum == null ||
+                                            repeatNum < MIN_REPEAT_PENALTY || repeatNum > MAX_REPEAT_PENALTY
+                                    NumberField(
+                                        label = "Repeat penalty",
+                                        text = repeatText,
+                                        onText = { raw ->
+                                            repeatText = raw
+                                            val n = raw.replace(',', '.').toFloatOrNull()
+                                            if (n != null && n >= MIN_REPEAT_PENALTY && n <= MAX_REPEAT_PENALTY) {
+                                                draft = draft.copy(repeatPenalty = n)
+                                            }
+                                        },
+                                        isError = repeatError,
+                                        error = "${fmtNum(MIN_REPEAT_PENALTY)} to ${fmtNum(MAX_REPEAT_PENALTY)}",
+                                        decimal = true,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    seedField(Modifier.weight(1f))
+                                }
+                            }
+
+                            HintText(
+                                "Temperature: 0 = always the most likely word, higher = more varied. " +
+                                        "Top-k: only the K most likely words count (0 = off). " +
+                                        "Top-p: keeps the likeliest words that add up to this share (1 = off). " +
+                                        (if (isLiteRtMain) "" else
+                                            "Min-p: drops words far less likely than the best (0 = off). " +
+                                                    "Repeat penalty above 1 avoids repeating (1 = off). ") +
+                                        "Seed: empty = random every time."
                             )
                         }
                     }
-                    Text(
-                        text = "Auto tries GPU first and falls back to CPU. Use GPU for GPU-only .litertlm models.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
                 }
 
-                if (storedModels.isEmpty()) {
-                    Text(
-                        text = "No models added yet. Tap \"Manage models\" to add one.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                OutlinedButton(onClick = onManageModels) {
-                    Icon(
-                        Icons.Outlined.FolderOpen,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Text("  Manage models")
-                }
-                Text(
-                    text = "Adding, renaming and deleting models is done there. " +
-                            "Settings you changed here and did not save are lost when you leave.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-
-            // ================= LOAD MODEL BUTTON =================
-            Button(
-                onClick = { onLoadModel(draft) },
-                enabled = mainExists &&
-                        engineState != EngineManager.State.LOADING &&
-                        engineState != EngineManager.State.THINKING &&
-                        engineState != EngineManager.State.NAMING &&
-                        engineState != EngineManager.State.MEMORIZING,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(52.dp)
-            ) {
-                if (engineState == EngineManager.State.LOADING) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
-                        strokeWidth = 2.dp
-                    )
-                    Spacer(Modifier.width(10.dp))
-                }
-                Text(
-                    text = when (engineState) {
-                        EngineManager.State.LOADING -> "Loading model..."
-                        EngineManager.State.READY -> "Model loaded (tap to reload)"
-                        EngineManager.State.THINKING -> "Gemma is answering..."
-                        EngineManager.State.NAMING -> "Naming chat..."
-                        EngineManager.State.MEMORIZING -> "Saving memories..."
-                        else -> "Load Model"
-                    },
-                    style = MaterialTheme.typography.labelLarge
-                )
-            }
-            if (!mainExists) {
-                Text(
-                    text = "Choose a main model above to load it.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error
-                )
-            }
-            if (engineState == EngineManager.State.ERROR && EngineManager.errorMessage.isNotEmpty()) {
-                Text(
-                    text = EngineManager.errorMessage,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error
-                )
-            }
-
-            // ================= PARAMS: INFERENCE PARAMETERS =================
-            SettingsCard(title = "Inference Parameters") {
-                if (facts.isEmpty()) {
-                    Text(
-                        text = "Load a model to see what its file says about it.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                } else {
-                    val line = modelFactsLine(facts)
-                    if (line.isNotEmpty()) {
-                        Text(
-                            text = line,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                // =============================================================
+                // TAB 2: MEMORY
+                // =============================================================
+                1 -> {
+                    SettingsCard(title = "Chat & memory") {
+                        SwitchRow(
+                            title = "Auto-name chats",
+                            description = "Gemma writes a short title after the first answer.",
+                            checked = draft.autoNameChats,
+                            onCheckedChange = { draft = draft.copy(autoNameChats = it) }
+                        )
+                        SectionDivider()
+                        SwitchRow(
+                            title = "Memory thinking",
+                            description = "Thinks when looking for your personal messages. " +
+                                    "More accurate, but slower.",
+                            checked = draft.memoryThinking,
+                            onCheckedChange = { draft = draft.copy(memoryThinking = it) }
+                        )
+                        SectionDivider()
+                        SwitchRow(
+                            title = "Memory search",
+                            description = "Looks up your saved memories when you ask about your own past.",
+                            checked = draft.memorySearch,
+                            onCheckedChange = { draft = draft.copy(memorySearch = it) }
+                        )
+                        SectionDivider()
+                        SwitchRow(
+                            title = "Heavy search",
+                            description = "Deep search with two search models. More exact, " +
+                                    "but slower: the main model is loaded again for each search.",
+                            checked = draft.heavySearch,
+                            onCheckedChange = { draft = draft.copy(heavySearch = it) }
                         )
                     }
-                    val recommended = recommendedText(facts)
-                    Text(
-                        text = if (recommended.isEmpty()) {
-                            "This model file has no recommended values, so the built-in ones are used."
-                        } else {
-                            "This model file recommends: $recommended."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+
+                    if (draft.heavySearch) {
+                        SettingsCard(title = "Heavy search models") {
+                            HintText(
+                                if (isLiteRtMain) {
+                                    "Choose two GGUF search models. Heavy search temporarily unloads " +
+                                            "your LiteRT-LM model, runs the GGUF search models, then reloads it."
+                                } else {
+                                    "Choose the two GGUF search models from the models you added. " +
+                                            "Heavy search stays off until both are chosen."
+                                }
+                            )
+                            ModelPicker(
+                                label = "Embedder (bge-m3 GGUF)",
+                                currentPath = draft.embedderPath,
+                                models = ggufModels,
+                                allowNone = true,
+                                onPick = { draft = draft.copy(embedderPath = it) }
+                            )
+                            ModelPicker(
+                                label = "Reranker (bge-reranker-v2-m3 GGUF)",
+                                currentPath = draft.rerankerPath,
+                                models = ggufModels,
+                                allowNone = true,
+                                onPick = { draft = draft.copy(rerankerPath = it) }
+                            )
+                        }
+                    }
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Use my own values", style = MaterialTheme.typography.bodyMedium)
-                        Text(
-                            text = "OFF: the model's recommended values, or the built-in ones.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                // =============================================================
+                // TAB 3: PROMPTS
+                // =============================================================
+                else -> {
+                    SettingsCard(
+                        title = "System prompt",
+                        trailing = { CharCounter("${draft.systemPrompt.length} / $MAX_PROMPT_CHARS") }
+                    ) {
+                        ExpandablePromptField(
+                            value = draft.systemPrompt,
+                            onValueChange = {
+                                if (it.length <= MAX_PROMPT_CHARS) draft = draft.copy(systemPrompt = it)
+                            },
+                            label = "System prompt",
+                            hint = "Sent at the start of the context window."
                         )
-                    }
-                    Switch(
-                        checked = draft.samplingCustom,
-                        onCheckedChange = { on ->
-                            if (on) {
-                                val e = SettingsViewModel.samplingOf(
-                                    draft.copy(samplingCustom = false), facts
-                                )
-                                val t = e.temp.coerceIn(MIN_TEMPERATURE, MAX_TEMPERATURE)
-                                val k = e.topK.coerceIn(MIN_TOP_K, MAX_TOP_K)
-                                val p = e.topP.coerceIn(MIN_TOP_P, MAX_TOP_P)
-                                val m = e.minP.coerceIn(MIN_MIN_P, MAX_MIN_P)
-                                val r = e.repeatPenalty.coerceIn(MIN_REPEAT_PENALTY, MAX_REPEAT_PENALTY)
-                                draft = draft.copy(
-                                    samplingCustom = true,
-                                    temperature = t,
-                                    topK = k,
-                                    topP = p,
-                                    minP = m,
-                                    repeatPenalty = r
-                                )
-                                tempText = fmtNum(t)
-                                topKText = k.toString()
-                                topPText = fmtNum(p)
-                                minPText = fmtNum(m)
-                                repeatText = fmtNum(r)
-                                seedText = fmtSeed(draft.seed)
-                            } else {
-                                draft = draft.copy(samplingCustom = false)
+
+                        SectionDivider()
+
+                        FieldHeader("Stop sequence") {
+                            CharCounter("${draft.stopSequence.length} / $MAX_STOP_CHARS")
+                        }
+                        OutlinedTextField(
+                            value = draft.stopSequence,
+                            onValueChange = {
+                                if (it.length <= MAX_STOP_CHARS) draft = draft.copy(stopSequence = it)
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            textStyle = MaterialTheme.typography.bodyMedium
+                                .copy(fontFamily = FontFamily.Monospace),
+                            supportingText = {
+                                Text("The answer ends when Gemma writes this text. Empty = none.")
+                            }
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            TextButton(
+                                onClick = {
+                                    draft = draft.copy(
+                                        systemPrompt = DEFAULT_SYSTEM_PROMPT,
+                                        stopSequence = DEFAULT_STOP_SEQUENCE
+                                    )
+                                }
+                            ) {
+                                Text("Reset to default")
                             }
                         }
-                    )
-                }
+                    }
 
-                if (!draft.samplingCustom) {
-                    val e = SettingsViewModel.samplingOf(draft, facts)
-                    Text(
-                        text = if (isLiteRtMain) {
-                            "In use: temperature ${fmtNum(e.temp)}, top-k ${e.topK}, " +
-                                    "top-p ${fmtNum(e.topP)}, random seed."
-                        } else {
-                            "In use: temperature ${fmtNum(e.temp)}, top-k ${e.topK}, " +
-                                    "top-p ${fmtNum(e.topP)}, min-p ${fmtNum(e.minP)}, " +
-                                    "repeat penalty ${fmtNum(e.repeatPenalty)}, random seed."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                } else {
-                    val tempNum = tempText.replace(',', '.').toFloatOrNull()
-                    val tempError = tempNum == null ||
-                            tempNum < MIN_TEMPERATURE || tempNum > MAX_TEMPERATURE
-                    NumberField(
-                        label = "Temperature",
-                        text = tempText,
-                        onText = { raw ->
-                            tempText = raw
-                            val n = raw.replace(',', '.').toFloatOrNull()
-                            if (n != null && n >= MIN_TEMPERATURE && n <= MAX_TEMPERATURE) {
-                                draft = draft.copy(temperature = n)
-                            }
-                        },
-                        isError = tempError,
-                        hint = "0 = always the same most likely word. Higher = more varied.",
-                        error = "Enter a number from ${fmtNum(MIN_TEMPERATURE)} to ${fmtNum(MAX_TEMPERATURE)}.",
-                        decimal = true
-                    )
-
-                    val topKNum = topKText.toIntOrNull()
-                    val topKError = topKNum == null || topKNum < MIN_TOP_K || topKNum > MAX_TOP_K
-                    NumberField(
-                        label = "Top-k",
-                        text = topKText,
-                        onText = { raw ->
-                            topKText = raw
-                            val n = raw.toIntOrNull()
-                            if (n != null && n in MIN_TOP_K..MAX_TOP_K) {
-                                draft = draft.copy(topK = n)
-                            }
-                        },
-                        isError = topKError,
-                        hint = "Only the K most likely words are considered. 0 = off.",
-                        error = "Enter a whole number from $MIN_TOP_K to $MAX_TOP_K.",
-                        decimal = false
-                    )
-
-                    val topPNum = topPText.replace(',', '.').toFloatOrNull()
-                    val topPError = topPNum == null || topPNum < MIN_TOP_P || topPNum > MAX_TOP_P
-                    NumberField(
-                        label = "Top-p",
-                        text = topPText,
-                        onText = { raw ->
-                            topPText = raw
-                            val n = raw.replace(',', '.').toFloatOrNull()
-                            if (n != null && n >= MIN_TOP_P && n <= MAX_TOP_P) {
-                                draft = draft.copy(topP = n)
-                            }
-                        },
-                        isError = topPError,
-                        hint = "Keeps the most likely words that make up this share. 1 = off.",
-                        error = "Enter a number from ${fmtNum(MIN_TOP_P)} to ${fmtNum(MAX_TOP_P)}.",
-                        decimal = true
-                    )
-
-                    if (!isLiteRtMain) {
-                        val minPNum = minPText.replace(',', '.').toFloatOrNull()
-                        val minPError = minPNum == null || minPNum < MIN_MIN_P || minPNum > MAX_MIN_P
-                        NumberField(
-                            label = "Min-p",
-                            text = minPText,
-                            onText = { raw ->
-                                minPText = raw
-                                val n = raw.replace(',', '.').toFloatOrNull()
-                                if (n != null && n >= MIN_MIN_P && n <= MAX_MIN_P) {
-                                    draft = draft.copy(minP = n)
+                    SettingsCard(
+                        title = "Memory prompt",
+                        trailing = {
+                            CharCounter(
+                                "${effectiveMemoryPrompt(draft).length} / $MAX_MEMORY_PROMPT_CHARS"
+                            )
+                        }
+                    ) {
+                        ExpandablePromptField(
+                            value = effectiveMemoryPrompt(draft),
+                            onValueChange = {
+                                if (it.length <= MAX_MEMORY_PROMPT_CHARS) {
+                                    draft = draft.copy(memoryPrompt = it)
                                 }
                             },
-                            isError = minPError,
-                            hint = "Drops words far less likely than the best one. 0 = off.",
-                            error = "Enter a number from ${fmtNum(MIN_MIN_P)} to ${fmtNum(MAX_MIN_P)}.",
-                            decimal = true
+                            label = "Prompt for finding personal messages and tags",
+                            hint = "Keep the reply shape: " +
+                                    "{\"personal\": [{\"n\": 2, \"tags\": [\"a\", \"b\"]}]}. " +
+                                    "The app reads exactly that."
                         )
-
-                        val repeatNum = repeatText.replace(',', '.').toFloatOrNull()
-                        val repeatError = repeatNum == null ||
-                                repeatNum < MIN_REPEAT_PENALTY || repeatNum > MAX_REPEAT_PENALTY
-                        NumberField(
-                            label = "Repeat penalty",
-                            text = repeatText,
-                            onText = { raw ->
-                                repeatText = raw
-                                val n = raw.replace(',', '.').toFloatOrNull()
-                                if (n != null && n >= MIN_REPEAT_PENALTY && n <= MAX_REPEAT_PENALTY) {
-                                    draft = draft.copy(repeatPenalty = n)
-                                }
-                            },
-                            isError = repeatError,
-                            hint = "Above 1 the model avoids repeating itself. 1 = off.",
-                            error = "Enter a number from ${fmtNum(MIN_REPEAT_PENALTY)} to ${fmtNum(MAX_REPEAT_PENALTY)}.",
-                            decimal = true
-                        )
-                    }
-
-                    val seedNum = if (seedText.isEmpty()) -1 else seedText.toIntOrNull()
-                    val seedError = seedNum == null || seedNum < MIN_SEED || seedNum > MAX_SEED
-                    NumberField(
-                        label = "Seed",
-                        text = seedText,
-                        onText = { raw ->
-                            seedText = raw
-                            val n = if (raw.isEmpty()) -1 else raw.toIntOrNull()
-                            if (n != null && n in MIN_SEED..MAX_SEED) {
-                                draft = draft.copy(seed = n)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (draft.memoryPrompt.isBlank()) "Built-in prompt in use"
+                                else "Your edited prompt in use",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = scheme.onSurfaceVariant
+                            )
+                            TextButton(
+                                onClick = { draft = draft.copy(memoryPrompt = "") },
+                                enabled = draft.memoryPrompt.isNotBlank()
+                            ) {
+                                Text("Reset to default")
                             }
-                        },
-                        isError = seedError,
-                        hint = "Empty = random every time. A number = a fixed random start.",
-                        error = "Leave it empty, or enter a whole number up to $MAX_SEED.",
-                        decimal = false
-                    )
-
-                    TextButton(onClick = { draft = draft.copy(samplingCustom = false) }) {
-                        Text("Use the model's / built-in values")
+                        }
                     }
-                }
-            }
-
-            // ================= SYSTEM PROMPT EDITOR =================
-            SettingsCard(title = "System Prompt Editor") {
-                ExpandablePromptField(
-                    value = draft.systemPrompt,
-                    onValueChange = {
-                        if (it.length <= MAX_PROMPT_CHARS) draft = draft.copy(systemPrompt = it)
-                    },
-                    label = "Prompt",
-                    hint = "Sent at the start of the context window.  " +
-                            "${draft.systemPrompt.length} / $MAX_PROMPT_CHARS"
-                )
-                OutlinedTextField(
-                    value = draft.stopSequence,
-                    onValueChange = {
-                        if (it.length <= MAX_STOP_CHARS) draft = draft.copy(stopSequence = it)
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Stop sequence") },
-                    singleLine = true,
-                    supportingText = {
-                        Text("The answer ends when Gemma writes this text. Empty = none.  " +
-                                "${draft.stopSequence.length} / $MAX_STOP_CHARS")
-                    }
-                )
-                TextButton(
-                    onClick = {
-                        draft = draft.copy(
-                            systemPrompt = DEFAULT_SYSTEM_PROMPT,
-                            stopSequence = DEFAULT_STOP_SEQUENCE
-                        )
-                    }
-                ) {
-                    Text("Reset to default")
-                }
-            }
-
-            // ================= STEP 7: MEMORY PROMPT EDITOR =================
-            SettingsCard(title = "Memory Prompt Editor") {
-                ExpandablePromptField(
-                    value = effectiveMemoryPrompt(draft),
-                    onValueChange = {
-                        if (it.length <= MAX_MEMORY_PROMPT_CHARS) draft = draft.copy(memoryPrompt = it)
-                    },
-                    label = "Prompt for finding personal messages and tags",
-                    hint = (if (draft.memoryPrompt.isBlank()) "Built-in prompt in use.  "
-                    else "Your edited prompt in use.  ") +
-                            "${effectiveMemoryPrompt(draft).length} / $MAX_MEMORY_PROMPT_CHARS"
-                )
-                Text(
-                    text = "Keep the reply shape: {\"personal\": [{\"n\": 2, \"tags\": [\"a\", \"b\"]}]}. " +
-                            "The app reads exactly that. Press Save & Reload to use your changes.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                TextButton(
-                    onClick = { draft = draft.copy(memoryPrompt = "") },
-                    enabled = draft.memoryPrompt.isNotBlank()
-                ) {
-                    Text("Reset to default")
                 }
             }
 
@@ -897,9 +908,245 @@ fun SettingsScreen(
     }
 }
 
+// =====================================================================
+// MAIN MODEL CARD
+// =====================================================================
+@Composable
+private fun MainModelCard(
+    modelPath: String,
+    models: List<StoredModel>,
+    isLiteRt: Boolean,
+    mainExists: Boolean,
+    engineState: EngineManager.State,
+    errorText: String,
+    backendId: String,
+    onPickModel: (String) -> Unit,
+    onPickBackend: (String) -> Unit,
+    onManage: () -> Unit,
+    onLoad: () -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
+    val cardShape = RoundedCornerShape(20.dp)
+    val busy = engineState == EngineManager.State.LOADING ||
+            engineState == EngineManager.State.THINKING ||
+            engineState == EngineManager.State.NAMING ||
+            engineState == EngineManager.State.MEMORIZING
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(cardShape)
+            .background(scheme.surface)
+            .border(1.dp, scheme.outlineVariant.copy(alpha = 0.4f), cardShape)
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // ---- title + status badge ----
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Psychology,
+                contentDescription = null,
+                tint = scheme.primary,
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = "Main model",
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.weight(1f)
+            )
+            StatusBadge(engineState)
+        }
+
+        // ---- model picker ----
+        ModelPicker(
+            label = null,
+            currentPath = modelPath,
+            models = models,
+            allowNone = false,
+            onPick = onPickModel
+        )
+
+        // ---- LiteRT-LM backend (only for .litertlm models) ----
+        if (isLiteRt) {
+            Text(
+                "LiteRT-LM backend",
+                style = MaterialTheme.typography.labelLarge,
+                color = scheme.onSurface
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                LiteRtBackendMode.entries.forEach { mode ->
+                    ChoiceChip(
+                        label = when (mode) {
+                            LiteRtBackendMode.AUTO -> "Auto"
+                            LiteRtBackendMode.GPU -> "GPU"
+                            LiteRtBackendMode.CPU -> "CPU"
+                        },
+                        selected = backendId.equals(mode.id, ignoreCase = true),
+                        onClick = { onPickBackend(mode.id) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+            HintText(
+                "Auto tries the GPU first and falls back to the CPU. " +
+                        "Choose GPU for GPU-only .litertlm models."
+            )
+        }
+
+        // ---- buttons ----
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(onClick = onManage, modifier = Modifier.weight(1f)) {
+                Icon(
+                    Icons.Outlined.FolderOpen,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text("Manage")
+            }
+            Button(
+                onClick = onLoad,
+                enabled = mainExists && !busy,
+                modifier = Modifier.weight(1f)
+            ) {
+                if (engineState == EngineManager.State.LOADING) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp
+                    )
+                } else {
+                    Icon(
+                        imageVector = if (engineState == EngineManager.State.READY) Icons.Filled.Refresh
+                        else Icons.Filled.PlayArrow,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    when (engineState) {
+                        EngineManager.State.LOADING -> "Loading..."
+                        EngineManager.State.READY -> "Reload"
+                        EngineManager.State.THINKING,
+                        EngineManager.State.NAMING,
+                        EngineManager.State.MEMORIZING -> "Busy"
+                        else -> "Load model"
+                    }
+                )
+            }
+        }
+
+        // ---- messages ----
+        if (models.isEmpty()) {
+            HintText("No models added yet. Tap Manage to add one.")
+        } else if (!mainExists) {
+            Text(
+                "Choose a main model above to load it.",
+                style = MaterialTheme.typography.bodySmall,
+                color = scheme.error
+            )
+        }
+        if (engineState == EngineManager.State.ERROR && errorText.isNotEmpty()) {
+            Text(
+                text = errorText,
+                style = MaterialTheme.typography.bodySmall,
+                color = scheme.error
+            )
+        }
+        HintText("Unsaved edits are lost when you leave Settings.")
+    }
+}
+
+// The small rounded status label: green-ish "Ready", red "Error", grey otherwise.
+@Composable
+private fun StatusBadge(state: EngineManager.State) {
+    val scheme = MaterialTheme.colorScheme
+    val background: Color
+    val foreground: Color
+    when (state) {
+        EngineManager.State.READY -> {
+            background = scheme.primaryContainer
+            foreground = scheme.onPrimaryContainer
+        }
+        EngineManager.State.ERROR -> {
+            background = scheme.errorContainer
+            foreground = scheme.onErrorContainer
+        }
+        else -> {
+            background = scheme.surfaceVariant
+            foreground = scheme.onSurfaceVariant
+        }
+    }
+    Text(
+        text = engineBadgeText(state),
+        style = MaterialTheme.typography.bodySmall,
+        color = foreground,
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(background)
+            .padding(horizontal = 10.dp, vertical = 4.dp)
+    )
+}
+
+// =====================================================================
+// TABS
+// =====================================================================
+@Composable
+private fun TabSwitcher(
+    labels: List<String>,
+    selected: Int,
+    onSelect: (Int) -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(CircleShape)
+            .background(scheme.surface)
+            .border(1.dp, scheme.outlineVariant.copy(alpha = 0.5f), CircleShape)
+            .padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        labels.forEachIndexed { index, label ->
+            val on = index == selected
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(CircleShape)
+                    .background(if (on) scheme.primaryContainer else Color.Transparent)
+                    .selectable(selected = on, onClick = { onSelect(index) }, role = Role.Tab)
+                    .padding(vertical = 10.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (on) scheme.onPrimaryContainer else scheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+// =====================================================================
+// SMALL BUILDING BLOCKS
+// =====================================================================
+
+// A rounded card with a title (and an optional small text on the right).
 @Composable
 private fun SettingsCard(
     title: String,
+    trailing: @Composable (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
     Column(
@@ -908,22 +1155,228 @@ private fun SettingsCard(
             .clip(RoundedCornerShape(20.dp))
             .background(MaterialTheme.colorScheme.surface)
             .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Text(title, style = MaterialTheme.typography.titleMedium)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.weight(1f)
+            )
+            trailing?.invoke()
+        }
         content()
     }
 }
 
+// A thin line between the parts of a card.
+@Composable
+private fun SectionDivider() {
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+}
+
+// A label on the left, and an optional small thing on the right.
+@Composable
+private fun FieldHeader(title: String, trailing: @Composable (() -> Unit)? = null) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        trailing?.invoke()
+    }
+}
+
+// The small rounded number next to a slider label.
+@Composable
+private fun ValuePill(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+    )
+}
+
+// "1802 / 2000" in small monospace.
+@Composable
+private fun CharCounter(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+}
+
+// Small grey explanation text.
+@Composable
+private fun HintText(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+}
+
+// A red-tinted box with a warning icon.
+@Composable
+private fun NoticeBox(text: String) {
+    val scheme = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(12.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(scheme.errorContainer.copy(alpha = 0.4f))
+            .border(1.dp, scheme.error.copy(alpha = 0.3f), shape)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.Top
+    ) {
+        Icon(
+            imageVector = Icons.Outlined.Warning,
+            contentDescription = null,
+            tint = scheme.error,
+            modifier = Modifier.size(18.dp)
+        )
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodySmall,
+            color = scheme.onErrorContainer
+        )
+    }
+}
+
+// A selectable pill (or rounded square) used for context size, reasoning,
+// thinking level and the LiteRT-LM backend.
+@Composable
+private fun ChoiceChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    shape: Shape = CircleShape,
+    horizontalPadding: Dp = 14.dp,
+    mono: Boolean = false
+) {
+    val scheme = MaterialTheme.colorScheme
+    val base = MaterialTheme.typography.labelLarge
+    Box(
+        modifier = modifier
+            .clip(shape)
+            .background(if (selected) scheme.primaryContainer else scheme.surfaceVariant)
+            .border(1.dp, if (selected) scheme.primary else scheme.outlineVariant, shape)
+            .selectable(selected = selected, onClick = onClick, role = Role.RadioButton)
+            .padding(horizontal = horizontalPadding, vertical = 10.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            style = if (mono) base.copy(fontFamily = FontFamily.Monospace) else base,
+            color = if (selected) scheme.onPrimaryContainer else scheme.onSurfaceVariant,
+            maxLines = 1
+        )
+    }
+}
+
+// A whole row you can tap: title and explanation on the left, a switch on the right.
+@Composable
+private fun SwitchRow(
+    title: String,
+    description: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange)
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = description,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Switch(checked = checked, onCheckedChange = null)
+    }
+}
+
+// The read-only parameter grid: three small tiles per row.
+@Composable
+private fun ParamGrid(items: List<Pair<String, String>>) {
+    val scheme = MaterialTheme.colorScheme
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        items.chunked(3).forEach { rowItems ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                rowItems.forEach { item ->
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(scheme.surfaceVariant)
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = item.first,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = scheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = item.second,
+                            style = MaterialTheme.typography.bodyMedium
+                                .copy(fontFamily = FontFamily.Monospace),
+                            color = scheme.primary
+                        )
+                    }
+                }
+                // Fill the empty places of a short last row, so the tiles keep their size.
+                for (k in rowItems.size until 3) {
+                    Spacer(Modifier.weight(1f))
+                }
+            }
+        }
+    }
+}
+
+// A number input for the "own values" fields. Shows the error text only
+// when the value is wrong, so the fields stay compact.
 @Composable
 private fun NumberField(
     label: String,
     text: String,
     onText: (String) -> Unit,
     isError: Boolean,
-    hint: String,
     error: String,
-    decimal: Boolean
+    decimal: Boolean,
+    modifier: Modifier = Modifier
 ) {
     OutlinedTextField(
         value = text,
@@ -931,37 +1384,98 @@ private fun NumberField(
             val allowed = raw.filter { it.isDigit() || (decimal && (it == '.' || it == ',')) }
             onText(allowed.take(10))
         },
-        modifier = Modifier.fillMaxWidth(),
-        label = { Text(label) },
+        modifier = modifier,
+        label = { Text(label, maxLines = 1) },
         singleLine = true,
         isError = isError,
+        shape = RoundedCornerShape(12.dp),
         keyboardOptions = KeyboardOptions(
             keyboardType = if (decimal) KeyboardType.Decimal else KeyboardType.Number
         ),
-        supportingText = { Text(if (isError) error else hint) }
+        supportingText = if (isError) ({ Text(error) }) else null
     )
 }
 
+// A small boxed number input with a unit at its end (for "Max reply length").
+@Composable
+private fun CompactNumberBox(
+    text: String,
+    onText: (String) -> Unit,
+    isError: Boolean,
+    suffix: String,
+    modifier: Modifier = Modifier
+) {
+    val scheme = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(12.dp)
+    BasicTextField(
+        value = text,
+        onValueChange = onText,
+        modifier = modifier,
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+        textStyle = MaterialTheme.typography.bodyMedium.copy(
+            fontFamily = FontFamily.Monospace,
+            color = scheme.onSurface
+        ),
+        cursorBrush = SolidColor(scheme.primary),
+        decorationBox = { innerTextField ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(shape)
+                    .background(scheme.surfaceVariant)
+                    .border(1.dp, if (isError) scheme.error else scheme.outlineVariant, shape)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(modifier = Modifier.weight(1f)) { innerTextField() }
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = suffix,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant
+                )
+            }
+        }
+    )
+}
+
+// A drop-down that looks like a text field. label = null hides the title
+// (the Main model card already has one).
 @Composable
 private fun ModelPicker(
-    label: String,
+    label: String?,
     currentPath: String,
     models: List<StoredModel>,
     allowNone: Boolean,
     onPick: (String) -> Unit
 ) {
+    val scheme = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(12.dp)
     var open by remember { mutableStateOf(false) }
 
     val current = models.firstOrNull { it.path == currentPath }
     val exists = currentPath.isNotBlank() && File(currentPath).exists()
 
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(label, style = MaterialTheme.typography.bodyMedium)
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (label != null) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                color = scheme.onSurface
+            )
+        }
 
         Box {
-            OutlinedButton(
-                onClick = { open = true },
-                modifier = Modifier.fillMaxWidth()
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(shape)
+                    .background(scheme.surfaceVariant)
+                    .border(1.dp, scheme.outlineVariant, shape)
+                    .clickable { open = true }
+                    .padding(start = 14.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
                     text = when {
@@ -970,11 +1484,17 @@ private fun ModelPicker(
                         exists -> File(currentPath).name
                         else -> "Missing: " + File(currentPath).name
                     },
+                    style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+                    color = scheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
-                Icon(Icons.Filled.ArrowDropDown, contentDescription = null)
+                Icon(
+                    imageVector = Icons.Filled.ArrowDropDown,
+                    contentDescription = null,
+                    tint = scheme.onSurfaceVariant
+                )
             }
             DropdownMenu(
                 expanded = open,
@@ -1018,12 +1538,13 @@ private fun ModelPicker(
             Text(
                 text = problem,
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error
+                color = scheme.error
             )
         }
     }
 }
 
+// A big text box for a prompt. Grows when you tap it; "Show less" folds it again.
 @Composable
 private fun ExpandablePromptField(
     value: String,
@@ -1039,8 +1560,10 @@ private fun ExpandablePromptField(
         onValueChange = onValueChange,
         modifier = Modifier
             .fillMaxWidth()
+            .semantics { contentDescription = label }
             .onFocusChanged { if (it.isFocused) expanded = true },
-        label = { Text(label) },
+        shape = RoundedCornerShape(12.dp),
+        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
         minLines = 3,
         maxLines = if (expanded) Int.MAX_VALUE else COLLAPSED_PROMPT_LINES,
         supportingText = { Text(hint) }
