@@ -102,7 +102,7 @@ object LiteRtEngine {
     ): Int {
         unload()
         lastError = ""
-        runCatching { Engine.setNativeMinLogSeverity(LogSeverity.WARN) }
+        runCatching { Engine.setNativeMinLogSeverity(LogSeverity.WARNING) }
 
         val candidates: List<Pair<String, Backend>> = when (mode) {
             LiteRtBackendMode.GPU -> listOf("GPU" to Backend.GPU())
