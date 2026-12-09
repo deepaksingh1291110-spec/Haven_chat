@@ -30,6 +30,8 @@
 //      nothing changes: the debug APK builds exactly as before.
 // =====================================================================
 
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
 plugins {
     id("com.android.application")                 // builds the APK
     id("org.jetbrains.kotlin.android")            // Kotlin language
@@ -173,13 +175,16 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions {
-        jvmTarget = "17"
-    }
 
     // Turn on Jetpack Compose (UI written as Kotlin code, no XML layouts).
     buildFeatures {
         compose = true
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(JvmTarget.JVM_17)
     }
 }
 
