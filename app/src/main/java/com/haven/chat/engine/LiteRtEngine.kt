@@ -323,7 +323,7 @@ object LiteRtEngine {
         try {
             runBlocking {
                 conv.sendMessageStream(outgoing)
-                    .catch { err ->
+                    .catch<Message> { err ->
                         if (err !is CancellationException && !stopRequested.get()) {
                             streamError = err.message ?: err.javaClass.simpleName
                         }
