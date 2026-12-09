@@ -75,12 +75,20 @@ import java.util.Locale
 //   path         the full path (what the engine and the settings use)
 //   sizeBytes    the file size
 // ---------------------------------------------------------------------
+enum class ModelFormat {
+    GGUF,
+    LITERT_LM
+}
+
 data class StoredModel(
     val fileName: String,
     val displayName: String,
     val path: String,
-    val sizeBytes: Long
-)
+    val sizeBytes: Long,
+    val format: ModelFormat = ModelStore.formatForPath(fileName) ?: ModelFormat.GGUF
+) {
+    val isLiteRt: Boolean get() = format == ModelFormat.LITERT_LM
+}
 
 // ---------------------------------------------------------------------
 // Results. Exactly one of model / error is set.
@@ -113,7 +121,7 @@ class ModelStore(context: Context) {
     suspend fun list(): List<StoredModel> = withContext(Dispatchers.IO) {
         val files = dir.listFiles() ?: return@withContext emptyList()
         files
-            .filter { it.isFile && it.name.endsWith(GGUF_EXT, ignoreCase = true) }
+            .filter { it.isFile && isSupportedModelName(it.name) }
             .map { toStored(it) }
             .sortedBy { it.fileName.lowercase(Locale.ROOT) }
     }
@@ -128,7 +136,7 @@ class ModelStore(context: Context) {
     /** The model with this file name, or null if it does not exist (any more). */
     fun find(fileName: String): StoredModel? {
         val f = File(dir, fileName)
-        return if (f.isFile && f.name.endsWith(GGUF_EXT, ignoreCase = true)) toStored(f) else null
+        return if (f.isFile && isSupportedModelName(f.name)) toStored(f) else null
     }
 
     /**
@@ -168,9 +176,8 @@ class ModelStore(context: Context) {
         val pickedName = info.first
         val total = info.second     // -1 = unknown
 
-        if (!pickedName.endsWith(GGUF_EXT, ignoreCase = true)) {
-            return@withContext ModelResult(null, "That is not a .gguf file.")
-        }
+        val format = formatForPath(pickedName)
+            ?: return@withContext ModelResult(null, "That is not a .gguf or .litertlm file.")
 
         // 2) Enough free space? (the size plus a safety margin)
         if (total > 0) {
@@ -186,7 +193,7 @@ class ModelStore(context: Context) {
         }
 
         // 3) A free name (never overwrite another model).
-        val finalName = uniqueFileName(sanitizeFileName(pickedName))
+        val finalName = uniqueFileName(sanitizeFileName(pickedName, extFor(format)))
         val partFile = File(dir, finalName + PART_EXT)
         val finalFile = File(dir, finalName)
 
@@ -213,16 +220,31 @@ class ModelStore(context: Context) {
                             val n = source.read(buffer)
                             if (n < 0) break
 
-                            // The first block must start with the word GGUF.
+                            // Check the container magic header on the first block.
                             if (firstBlock) {
                                 firstBlock = false
-                                val magicOk = n >= 4 &&
-                                        buffer[0] == 'G'.code.toByte() &&
-                                        buffer[1] == 'G'.code.toByte() &&
-                                        buffer[2] == 'U'.code.toByte() &&
-                                        buffer[3] == 'F'.code.toByte()
+                                val magicOk = when (format) {
+                                    ModelFormat.GGUF -> n >= 4 &&
+                                            buffer[0] == 'G'.code.toByte() &&
+                                            buffer[1] == 'G'.code.toByte() &&
+                                            buffer[2] == 'U'.code.toByte() &&
+                                            buffer[3] == 'F'.code.toByte()
+                                    ModelFormat.LITERT_LM -> n >= 8 &&
+                                            buffer[0] == 'L'.code.toByte() &&
+                                            buffer[1] == 'I'.code.toByte() &&
+                                            buffer[2] == 'T'.code.toByte() &&
+                                            buffer[3] == 'E'.code.toByte() &&
+                                            buffer[4] == 'R'.code.toByte() &&
+                                            buffer[5] == 'T'.code.toByte() &&
+                                            buffer[6] == 'L'.code.toByte() &&
+                                            buffer[7] == 'M'.code.toByte()
+                                }
                                 if (!magicOk) {
-                                    problem = "This is not a valid GGUF model file."
+                                    problem = if (format == ModelFormat.LITERT_LM) {
+                                        "This is not a valid LiteRT-LM (.litertlm) model file."
+                                    } else {
+                                        "This is not a valid GGUF model file."
+                                    }
                                     break
                                 }
                             }
@@ -291,9 +313,11 @@ class ModelStore(context: Context) {
         val old = File(dir, fileName)
         if (!old.isFile) return@withContext ModelResult(null, "The model was not found.")
 
-        val clean = sanitizeFileName(newName)
-        if (clean.removeSuffix(GGUF_EXT).isBlank() ||
-            clean.removeSuffix(GGUF_EXT).equals(".", ignoreCase = true)
+        val format = formatForPath(old.name) ?: ModelFormat.GGUF
+        val ext = extFor(format)
+        val clean = sanitizeFileName(newName, ext)
+        if (clean.removeSuffix(ext).isBlank() ||
+            clean.removeSuffix(ext).equals(".", ignoreCase = true)
         ) {
             return@withContext ModelResult(null, "Please type a name.")
         }
@@ -324,15 +348,22 @@ class ModelStore(context: Context) {
     // SMALL HELPERS
     // -----------------------------------------------------------------
 
-    private fun toStored(f: File): StoredModel = StoredModel(
-        fileName = f.name,
-        displayName = f.name.removeSuffix(GGUF_EXT).let {
-            // removeSuffix is case-sensitive: handle ".GGUF" as well.
-            if (f.name.endsWith(GGUF_EXT, ignoreCase = true)) f.name.dropLast(GGUF_EXT.length) else it
-        },
-        path = f.absolutePath,
-        sizeBytes = f.length()
-    )
+    private fun toStored(f: File): StoredModel {
+        val format = formatForPath(f.name) ?: ModelFormat.GGUF
+        val ext = extFor(format)
+        val display = if (f.name.endsWith(ext, ignoreCase = true)) {
+            f.name.dropLast(ext.length)
+        } else {
+            f.name
+        }
+        return StoredModel(
+            fileName = f.name,
+            displayName = display,
+            path = f.absolutePath,
+            sizeBytes = f.length(),
+            format = format
+        )
+    }
 
     // Asks the picker for the file's name and size. Both can be missing:
     // then the name comes from the Uri and the size is -1 (unknown).
@@ -362,10 +393,11 @@ class ModelStore(context: Context) {
     // "a (2).gguf", "a (3).gguf"... when it is taken (also by a ".part").
     private fun uniqueFileName(name: String): String {
         if (!File(dir, name).exists() && !File(dir, name + PART_EXT).exists()) return name
-        val base = name.dropLast(GGUF_EXT.length)
+        val ext = extFor(formatForPath(name) ?: ModelFormat.GGUF)
+        val base = if (name.endsWith(ext, ignoreCase = true)) name.dropLast(ext.length) else name
         var n = 2
         while (true) {
-            val candidate = "$base ($n)$GGUF_EXT"
+            val candidate = "$base ($n)$ext"
             if (!File(dir, candidate).exists() && !File(dir, candidate + PART_EXT).exists()) return candidate
             n++
         }
@@ -373,6 +405,7 @@ class ModelStore(context: Context) {
 
     companion object {
         const val GGUF_EXT = ".gguf"
+        const val LITERT_EXT = ".litertlm"
         private const val PART_EXT = ".part"
 
         // Copy block: 1 MB at a time.
@@ -394,9 +427,24 @@ class ModelStore(context: Context) {
          * "/" and "\" are removed first, so a name can never point to another
          * folder.
          */
-        fun sanitizeFileName(raw: String): String {
+        fun formatForPath(pathOrName: String): ModelFormat? = when {
+            pathOrName.endsWith(LITERT_EXT, ignoreCase = true) -> ModelFormat.LITERT_LM
+            pathOrName.endsWith(GGUF_EXT, ignoreCase = true) -> ModelFormat.GGUF
+            else -> null
+        }
+
+        fun isSupportedModelName(name: String): Boolean = formatForPath(name) != null
+
+        fun extFor(format: ModelFormat): String =
+            if (format == ModelFormat.LITERT_LM) LITERT_EXT else GGUF_EXT
+
+        fun sanitizeFileName(raw: String, ext: String = GGUF_EXT): String {
             var base = raw.trim()
-            if (base.endsWith(GGUF_EXT, ignoreCase = true)) base = base.dropLast(GGUF_EXT.length)
+            if (base.endsWith(GGUF_EXT, ignoreCase = true)) {
+                base = base.dropLast(GGUF_EXT.length)
+            } else if (base.endsWith(LITERT_EXT, ignoreCase = true)) {
+                base = base.dropLast(LITERT_EXT.length)
+            }
 
             val sb = StringBuilder()
             for (ch in base) {
@@ -410,7 +458,7 @@ class ModelStore(context: Context) {
             var cleaned = sb.toString().trim().trimStart('.')
             if (cleaned.length > MAX_NAME_CHARS) cleaned = cleaned.take(MAX_NAME_CHARS).trimEnd()
             if (cleaned.isEmpty()) cleaned = "model"
-            return cleaned + GGUF_EXT
+            return cleaned + ext
         }
 
         /** "3.1 GB", "812 MB"... for showing a size to the user. */

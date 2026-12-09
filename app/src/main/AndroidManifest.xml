@@ -32,6 +32,18 @@
         <!-- MainActivity = the one and only Android "screen" (Activity).
              All our screens (chat, drawer, settings, privacy, models) live
              INSIDE it as Compose screens. -->
+        <!-- LiteRT-LM GPU backend (OpenCL). required="false" lets devices
+             without public OpenCL still install and fall back to CPU. -->
+        <uses-native-library
+            android:name="libOpenCL.so"
+            android:required="false" />
+        <uses-native-library
+            android:name="libOpenCL-pixel.so"
+            android:required="false" />
+        <uses-native-library
+            android:name="libvndksupport.so"
+            android:required="false" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true"

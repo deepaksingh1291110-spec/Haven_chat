@@ -6,24 +6,6 @@
 # RESULT: Two downloads in the run's "Artifacts" section:
 #           HavenChat-debug-apk    the debug APK (for testing on the phone)
 #           HavenChat-release-aab  the SIGNED bundle for Google Play
-#
-# PHASE 2 changes: the build now also compiles llama.cpp (C++), so it
-# needs (1) the llama.cpp source and (2) the Android NDK + CMake.
-#
-# PLAY STORE CHANGES (marked "PLAY"):
-#   1) Gradle 8.11.1 and the API 36 platform (done in the earlier step).
-#   2) NEW step 7: builds the signed release bundle (.aab). The signing key
-#      is rebuilt from the four GitHub Secrets you made:
-#         HAVEN_KEYSTORE_BASE64, HAVEN_KEYSTORE_PASSWORD,
-#         HAVEN_KEY_ALIAS, HAVEN_KEY_PASSWORD
-#      The key file only exists on the temporary GitHub computer, and is
-#      thrown away when the run ends.
-#   3) NEW step 8b: uploads the .aab as a download.
-#   4) NEW step 9: checks that every C++ library is built for 16 KB
-#      memory pages (a Google Play rule). It only REPORTS: it never makes
-#      the build red. Read its output in the Actions log.
-#   NOTE: the build is now about twice as slow, because the C++ engine is
-#   compiled once for debug and once for release.
 # =====================================================================
 
 name: Build APK
@@ -34,16 +16,12 @@ on:
   workflow_dispatch:         # also allow a manual "Run workflow" button
 
 env:
-  # The llama.cpp release this app is built with. To upgrade llama.cpp
-  # later, change only this tag. (Same tag as the old, tested v1 app.)
+  # The llama.cpp release this app is built with.
   LLAMA_TAG: v1.1.1
 
 jobs:
   build:
-    # A fresh Linux computer from GitHub (has the Android SDK installed).
     runs-on: ubuntu-latest
-    # The C++ build is slow (many CPU variants) and now runs twice,
-    # so allow 120 minutes.
     timeout-minutes: 120
 
     steps:
@@ -59,22 +37,16 @@ jobs:
           java-version: "17"
 
       # Step 3: download llama.cpp into third_party/llama.cpp.
-      # We do NOT store llama.cpp in our repo (it is huge). CMakeLists.txt
-      # looks for it exactly in this folder.
       - name: Get llama.cpp (pinned release)
         run: git clone --depth 1 --branch "$LLAMA_TAG" https://github.com/ggml-org/llama.cpp third_party/llama.cpp
 
-      # Step 4: install Gradle. We install it here, so our repo does not
-      # need the gradle wrapper files (which are hard to make on a phone).
-      # Version 8.11.1 works with the Android plugin 8.9.1.
+      # Step 4: install Gradle 8.13 (required by AGP 8.13.0 and KSP 2.3.4).
       - name: Install Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: "8.11.1"
+          gradle-version: "8.13"
 
-      # Step 5: install the Android NDK (C++ compiler for Android), CMake,
-      # and the API 36 platform and build tools 35.0.0.
-      # The NDK and CMake versions must match app/build.gradle.kts.
+      # Step 5: install the Android NDK, CMake, and the API 36 platform and build tools 35.0.0.
       - name: Install Android NDK, CMake and SDK platform
         run: |
           SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
@@ -83,17 +55,11 @@ jobs:
           yes | "$SDKM" --sdk_root="$SDK_ROOT" --licenses > /dev/null || true
           "$SDKM" --sdk_root="$SDK_ROOT" "ndk;27.2.12479018" "cmake;3.31.6" "platforms;android-36" "build-tools;35.0.0"
 
-      # Step 6: build the debug APK. If it fails, open this step in the
-      # Actions log and copy the red error text to Claude.
+      # Step 6: build the debug APK.
       - name: Build debug APK
         run: gradle assembleDebug --stacktrace
 
       # Step 7 (PLAY): build the SIGNED release bundle.
-      # The four secrets are handed to this step as environment variables.
-      # The keystore file is rebuilt from its text form (base64) into a
-      # temporary file, and app/build.gradle.kts finds it through
-      # HAVEN_KEYSTORE_PATH. If a secret is missing, Gradle builds an
-      # UNSIGNED bundle, which Google Play would refuse.
       - name: Build signed release bundle (.aab)
         env:
           HAVEN_KEYSTORE_BASE64: ${{ secrets.HAVEN_KEYSTORE_BASE64 }}
@@ -105,26 +71,21 @@ jobs:
           export HAVEN_KEYSTORE_PATH="$RUNNER_TEMP/haven-upload.jks"
           gradle bundleRelease --stacktrace
 
-      # Step 8: save the debug APK so you can download it from the run page.
+      # Step 8: save the debug APK.
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: HavenChat-debug-apk
           path: app/build/outputs/apk/debug/*.apk
 
-      # Step 8b (PLAY): save the signed bundle. THIS is the file you upload
-      # to Google Play.
+      # Step 8b (PLAY): save the signed bundle.
       - name: Upload signed bundle (.aab)
         uses: actions/upload-artifact@v4
         with:
           name: HavenChat-release-aab
           path: app/build/outputs/bundle/release/*.aab
 
-      # Step 9 (PLAY): 16 KB check. Every C++ library (.so file) has
-      # "LOAD" segments, each with an alignment number. Google Play needs
-      # all of them to be 0x4000 (16384) or more. This step prints any
-      # library that is too low, or "ALL OK". "continue-on-error" means a
-      # problem here does NOT turn the build red: just read the log.
+      # Step 9 (PLAY): 16 KB alignment check.
       - name: Check 16 KB alignment
         continue-on-error: true
         run: |

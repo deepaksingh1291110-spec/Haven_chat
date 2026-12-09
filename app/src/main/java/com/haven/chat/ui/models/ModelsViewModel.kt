@@ -227,16 +227,24 @@ class ModelsViewModel(application: Application) : AndroidViewModel(application) 
 
     /** Make [model] the EMBEDDER, or clear the role with null. */
     fun setEmbedder(model: StoredModel?) {
+        if (model != null && model.isLiteRt) {
+            message = "LiteRT-LM (.litertlm) models can only be used as the main chat model. Search embedders must be .gguf."
+            return
+        }
         apply(settings.copy(embedderPath = model?.path ?: ""), reload = false)
     }
 
     /** Make [model] the RERANKER, or clear the role with null. */
     fun setReranker(model: StoredModel?) {
+        if (model != null && model.isLiteRt) {
+            message = "LiteRT-LM (.litertlm) models can only be used as the main chat model. Search rerankers must be .gguf."
+            return
+        }
         apply(settings.copy(rerankerPath = model?.path ?: ""), reload = false)
     }
 
     /**
-     * RENAME [model]. [newName] may be typed with or without ".gguf". The
+     * RENAME [model]. [newName] may be typed with or without its extension. The
      * roles that pointed to the old path point to the new one afterwards.
      */
     fun rename(model: StoredModel, newName: String) {

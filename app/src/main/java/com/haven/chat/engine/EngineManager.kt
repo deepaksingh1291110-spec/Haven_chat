@@ -1,162 +1,20 @@
 // =====================================================================
 // EngineManager.kt  (app/src/main/java/com/haven/chat/engine/)
-// WHAT: ONE shared object that owns the native llama.cpp engine
-//       (LlamaBridge). Both ViewModels (chat and settings) talk to
-//       THIS object and never to LlamaBridge directly.
+// WHAT: ONE shared object that owns the local inference engines:
+//         - llama.cpp (LlamaBridge) for .gguf models
+//         - LiteRT-LM (LiteRtEngine) for .litertlm models (GPU & CPU)
+//       Both ViewModels (chat and settings) talk to THIS object and
+//       never to LlamaBridge or LiteRtEngine directly.
 //
 // WHY AN "object": In Kotlin, "object" means there is exactly ONE copy
-//       in the whole app. Good here, because the C++ engine can hold
-//       only ONE model at a time (see haven_engine.cpp).
+//       in the whole app. Good here, because the device RAM can hold
+//       only ONE large model at a time.
 //
 // THREADS (important, simple rule):
-//   - The C++ engine must be called from ONE background thread only.
-//     So we create one single worker thread ("worker") and run EVERY
-//     engine call on it, one after another.
-//   - The screen (UI) runs on the "main" thread. All callbacks that we
-//     give back to the ViewModels are delivered on the main thread, so
-//     they can safely change screen state.
-//
-// STATUS: "state" is Compose state. When it changes, any screen that
-//       reads it redraws by itself (the chip under the chat title).
-//
-// ---------------------------------------------------------------------
-// PHASE 3 CHANGES (everything new is marked "PHASE 3"):
-//   1) New state NAMING: Gemma is writing a chat title in the background.
-//   2) openChat(): puts an OLD chat back into Gemma's head. It adds the
-//      newest messages that fit into the context window (counted exactly
-//      with countTokens), and leaves a reserve for the reply.
-//   3) historyProvider + load(): after the model is (re)loaded, the chat
-//      that is open on screen is replayed automatically, so reloading
-//      the model in Settings does not make Gemma forget the chat.
-//   4) generateTitle(): the hidden title request (thinking OFF, max 16
-//      tokens, output never shown). Afterwards the conversation inside
-//      the engine is restored, so the title question never leaks into
-//      the real chat.
-//   5) contextSize is remembered after loading.
-//
-// PHASE 4, STEP 3 CHANGES (marked "PHASE 4"):
-//   The job "find the PERSONAL messages of a chat" (memory extraction).
-//   1) New state MEMORIZING: Gemma is classifying messages. It is a BUSY
-//      state like NAMING (isBusy covers it, the chip says "Saving
-//      memories...").
-//   2) startMemorizing(): READY -> MEMORIZING. Stays MEMORIZING for the
-//      WHOLE job (all batches), so the user cannot send a message or open
-//      a chat in between.
-//   3) classifyBatch(): ONE batch. Every attempt starts a CLEAN
-//      conversation with the extraction prompt (MemoryPrompts.kt), sends
-//      the numbered list of user messages and reads Gemma's JSON reply.
-//      If the reply is not understood it tries ONE more time.
-//   4) finishMemorizing(): puts the open chat back into Gemma's head
-//      (like after a title) and sets the state back to READY.
-//   5) cancelMemorizing(): stops the running batch (same as stop()).
-//
-// PHASE 4, STEP 6 CHANGES (marked "STEP 6"): LIGHT SEARCH (a TOOL for Gemma).
-//   generate() can give Gemma a TOOL (a ToolRunner, here: the memory
-//   search_memory tool, see MemorySearch.kt). How a normal answer goes:
-//     1) The tool is registered, Gemma reads the question and writes the
-//        answer. Nothing else happens. (Most answers.)
-//     2) Or Gemma decides it needs the tool and, instead of an answer, asks
-//        for a CALL with arguments. Then the engine:
-//          - tells the screen to start the bubble again (onRestart), because
-//            what was streamed so far was only the lead-in to the call,
-//          - runs the tool (still on the worker thread) and gives the result
-//            text back to Gemma (addToolResult),
-//          - asks Gemma to continue (generate with an empty text). Gemma
-//            now reads the result and writes the real answer.
-//        Gemma may ask for a tool again (to narrow the search). At most
-//        MAX_TOOL_ROUNDS calls are served per answer; if Gemma still asks
-//        after that, the answer ends with a plain-words problem text.
-//   - The tools are registered ONLY for this call and removed afterwards
-//     (also after errors), so the other jobs (title, memory extraction)
-//     never see them.
-//   - searchingMemory (Compose state) is true while a tool runs; the chip
-//     then says "Searching memories...".
-//
-// PHASE 4, STEP 7 CHANGES (marked "STEP 7"):
-//   A) TAGS: classifyBatch() returns the tags Gemma wrote (BatchResult.items)
-//      and takes the extraction prompt as a parameter (the user can edit it
-//      in Settings).
-//   B) MODEL SWAP FOR HEAVY SEARCH. The engine holds ONE model at a time (RAM).
-//      To use the two search models (embedder bge-m3, reranker
-//      bge-reranker-v2-m3) Gemma must be UNLOADED first and loaded AGAIN
-//      afterwards. What the engine now offers:
-//        - the engine remembers how Gemma was loaded (path, context,
-//          threads): loadedPath / loadedContext / loadedThreads,
-//        - class SearchSwap: the handle that a deep search tool gets. It
-//          frees Gemma, loads the embedder or the reranker (one at a time),
-//          embeds a text or scores a document, and when it is closed it
-//          loads Gemma AGAIN. The conversation (what the chat said so far,
-//          including Gemma's tool call) is KEPT by the C++ engine while the
-//          model is out; only the model's memory of it (the KV cache) is
-//          lost, so Gemma reads the conversation again afterwards.
-//        - ToolRunner.runDeep: a tool that needs the swap (the light tool
-//          keeps using "run").
-//        - generate(tools = ...): several tools at once (for example the
-//          light search AND the deep search). Gemma picks one by name.
-//        - embedTexts(): the same swap for MAKING VECTORS after memories were
-//          saved (state MEMORIZING): frees Gemma, loads the embedder, embeds
-//          the texts, loads Gemma again.
-//      If Gemma cannot be loaded again (for example not enough RAM), the
-//      engine goes to State.ERROR with a plain-words text; tapping the chip
-//      loads the model again.
-//      While Gemma is out, exact token counting is not possible; a safe
-//      guess (1 token per 3 characters) is used (see tokensOf).
-//
-// AFTER STEP 7 (marked "STOP FIX"): STOP DURING A TOOL SEARCH.
-//   Problem: the Stop button was LOST while a memory search ran. The reason:
-//   after the tool, generate() was called again, and the C++ generate()
-//   clears its stop flag when it starts. So Gemma re-read the whole prompt
-//   and wrote a full answer although the user had pressed Stop.
-//   Fix (three small parts):
-//     1) After the tools have run, the engine checks stopRequested. If the
-//        user pressed Stop, it does NOT call generate() again. The answer
-//        ends as "stopped" (the screen shows "(stopped)", nothing is saved).
-//     2) A tool call that has not started yet when Stop is pressed is not
-//        run; Gemma is just told "the user pressed Stop" (the tool result
-//        is still added, so the conversation stays well-formed).
-//     3) SearchSwap has a new property isStopRequested, so a deep search
-//        (DeepSearch.kt) can end its slow loop (the reranker) at once.
-//   What Stop CANNOT skip: the swap still ends by loading Gemma AGAIN. The
-//   app needs the model back, so that step always runs.
-//
-// PARAMS CHANGES (marked "PARAMS"): SAMPLING SETTINGS AND MODEL FACTS.
-//   The engine (haven_engine.cpp) can now change HOW Gemma picks its next
-//   word, and can tell what the GGUF file says about itself. This file
-//   connects that to the app:
-//   1) class Sampling: the numbers (temperature, top-k, top-p, min-p, repeat
-//      penalty, seed) and the stop text, in one container. The start values
-//      are exactly the old fixed ones, so nothing changes by itself.
-//   2) setSampling(s): the app calls it when the user changes these settings.
-//      It is queued on the worker thread, so it is never applied in the
-//      middle of an answer: it waits until the answer is done.
-//   3) load(..., sampling = ...): the sampling is applied right after the
-//      model is loaded. (The engine keeps the numbers while the model is
-//      unloaded and loaded again, for example after a deep search.)
-//   4) HIDDEN JOBS KEEP THE OLD, SAFE SAMPLING. The chat title and the
-//      memory extraction need short, steady answers (the extraction must
-//      write exact JSON). They must NOT use a high "creative" temperature the
-//      user chose for chatting. So generateTitle() and classifyBatch() switch
-//      to JOB_SAMPLING (the old fixed numbers, no stop text) while they run
-//      and switch back to the user's sampling afterwards, also after an
-//      error or a cancel.
-//   5) modelInfo (Compose state): facts read from the GGUF file right after
-//      the model is loaded (see LlamaBridge.modelInfo). The Settings screen
-//      can read it. It is empty while no model is loaded. Helpers:
-//      modelContextMax (the longest context the model was trained for) and
-//      modelHasThinking (the chat template seems to have a thinking mode).
-//
-// LEVELS CHANGES (marked "LEVELS"): THINKING LEVELS.
-//   Some models (for example Spark-X2.6-4B) have a thinking level such as
-//   "low" or "high" (the chat template variable reasoning_effort).
-//   1) Sampling has a new last field, reasoningEffort ("" = the model's own
-//      default). applySamplingOn() gives it to the engine together with the
-//      other numbers, so it travels the same way: load(), setSampling() and
-//      the restore after a hidden job.
-//   2) The hidden jobs (chat title, memory extraction) use JOB_SAMPLING, whose
-//      level is "" (the model's default), whatever the user chose for chatting.
-//   3) modelEffortLevels: the levels the loaded model's template seems to
-//      know, for example ["low", "high"] (a guess from the template text).
-//      EMPTY when the model has none. The Settings screen offers only these.
+//   - All engine calls run on ONE single background thread ("worker"),
+//     one after another.
+//   - The screen (UI) runs on the "main" thread. All callbacks given back
+//     to the ViewModels are delivered on the main thread.
 // =====================================================================
 package com.haven.chat.engine
 
@@ -168,6 +26,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.haven.chat.ChatListener
 import com.haven.chat.LlamaBridge
+import com.haven.chat.data.ModelFormat
+import com.haven.chat.data.ModelStore
 import java.io.File
 import java.util.concurrent.Executors
 
@@ -178,75 +38,41 @@ object EngineManager {
     // -----------------------------------------------------------------
     enum class State {
         NOT_LOADED,   // no model in RAM
-        LOADING,      // reading the GGUF file into RAM (can take a while)
+        LOADING,      // reading the model file into RAM (can take a while)
         READY,        // model loaded, waiting for a question
-        THINKING,     // Gemma is writing an answer right now
-        NAMING,       // PHASE 3: Gemma is writing a chat title (hidden, short)
-        MEMORIZING,   // PHASE 4: Gemma is finding the personal messages of a chat
+        THINKING,     // model is writing an answer right now
+        NAMING,       // PHASE 3: model is writing a chat title (hidden, short)
+        MEMORIZING,   // PHASE 4: model is finding the personal messages of a chat
         ERROR         // something failed; see errorMessage
     }
 
-    // "private set" = only this object can change them; screens can read.
     var state by mutableStateOf(State.NOT_LOADED)
         private set
 
-    // A plain-words problem text (empty when there is no problem).
     var errorMessage by mutableStateOf("")
         private set
 
-    // File name of the loaded model without ".gguf", e.g. "gemma4-e2b-q4_0".
     var modelName by mutableStateOf("gemma")
         private set
 
-    // True from the moment the FIRST piece of the real answer arrives until
-    // Gemma is done. While state is THINKING, this tells the two phases
-    // apart: false = still thinking, true = already writing the answer.
-    // (State.THINKING itself means "busy"; it covers both phases.)
     var answering by mutableStateOf(false)
         private set
 
-    // True from the moment the FIRST piece of thinking text arrives.
-    // Together with "answering" this gives three phases while busy:
-    //   neither flag  -> "Reading..."  (Gemma reads your message and the old chat)
-    //   thinkingSeen  -> "Thinking..." (thinking text is arriving)
-    //   answering     -> "Writing..." (the real answer is arriving)
     var thinkingSeen by mutableStateOf(false)
         private set
 
-    // STEP 6: true while a memory search tool is running (between Gemma's
-    // call and the result going back). The chip then says "Searching memories...".
     var searchingMemory by mutableStateOf(false)
         private set
 
-    // PARAMS: facts that the GGUF file of the loaded model contains, as a Map
-    // (see LlamaBridge.modelInfo for the keys). EMPTY while no model is
-    // loaded. It is Compose state, so the Settings screen redraws by itself
-    // when a model finishes loading.
     var modelInfo by mutableStateOf<Map<String, String>>(emptyMap())
         private set
 
-    /**
-     * PARAMS: the longest context (in tokens) the loaded model was trained
-     * for, or null when unknown (no model loaded, or the file does not say).
-     * The Settings screen can use it to hide context sizes the model cannot do.
-     */
     val modelContextMax: Int?
         get() = modelInfo["n_ctx_train"]?.toIntOrNull()?.takeIf { it > 0 }
 
-    /**
-     * PARAMS: true when the model's chat template seems to have a thinking
-     * mode. This is a GUESS from the template text (see haven_engine.cpp).
-     * null = unknown (no model loaded).
-     */
     val modelHasThinking: Boolean?
         get() = if (modelInfo.isEmpty()) null else modelInfo["thinking_template"] == "1"
 
-    /**
-     * LEVELS: the thinking levels the loaded model's chat template seems to
-     * know, in the order low, medium, high (only those it mentions), for
-     * example ["low", "high"]. EMPTY when no model is loaded or the model
-     * has no levels. A guess from the template text (see haven_engine.cpp).
-     */
     val modelEffortLevels: List<String>
         get() = modelInfo["effort_levels"]
             ?.split(',')
@@ -254,43 +80,27 @@ object EngineManager {
             ?.filter { it.isNotEmpty() }
             ?: emptyList()
 
-    /** Short text for the status chip, for example "Ready" or "Loading...". */
     fun statusText(): String = when (state) {
         State.NOT_LOADED -> "Not loaded"
         State.LOADING -> "Loading..."
         State.READY -> "Ready"
         State.THINKING ->
-            if (searchingMemory) "Searching memories..."     // STEP 6
+            if (searchingMemory) "Searching memories..."
             else if (answering) "Writing..."
             else if (thinkingSeen) "Thinking..."
             else "Reading..."
-        State.NAMING -> "Naming chat..."      // PHASE 3
-        State.MEMORIZING -> "Saving memories..."   // PHASE 4
+        State.NAMING -> "Naming chat..."
+        State.MEMORIZING -> "Saving memories..."
         State.ERROR -> "Error"
     }
 
-    /**
-     * PHASE 3: true while the engine cannot take a new job (loading,
-     * answering, naming).
-     * PHASE 4: and while it is memorizing.
-     */
     val isBusy: Boolean
         get() = state == State.LOADING || state == State.THINKING ||
                 state == State.NAMING || state == State.MEMORIZING
 
     // -----------------------------------------------------------------
-    // PARAMS: how Gemma picks its next word (and the stop text)
+    // PARAMS: how the model picks its next word (and the stop text)
     // -----------------------------------------------------------------
-    /**
-     * All sampling numbers and the stop text in one container. The default
-     * values are EXACTLY what the engine did before this change (temperature
-     * 0.3, top-k 40, top-p 0.95, no min-p, no repeat penalty, random seed, no
-     * stop text). See LlamaBridge.setSampling for what each number does and
-     * its allowed range (the engine forces bad values into the range).
-     * LEVELS: reasoningEffort is the thinking level for the chat template
-     * ("" = the model's own default). It is not a sampling number, but it
-     * travels together with them.
-     */
     class Sampling(
         val temp: Float = 0.3f,
         val topK: Int = 40,
@@ -299,42 +109,35 @@ object EngineManager {
         val repeatPenalty: Float = 1.0f,
         val seed: Int = -1,
         val stopSequence: String = "",
-        val reasoningEffort: String = ""      // LEVELS: "" = the model's own default, or "low", "high"...
+        val reasoningEffort: String = ""
     )
 
-    // The sampling the hidden jobs (chat title, memory extraction) use: the
-    // OLD fixed numbers, with no stop text and the model's own thinking level
-    // (LEVELS: reasoningEffort ""). They need steady, short answers
-    // (the extraction writes exact JSON), whatever the user chose for chatting.
     private val JOB_SAMPLING = Sampling()
 
-    // The sampling the USER chose (set by load() and setSampling()). It is
-    // restored after every hidden job.
     @Volatile private var currentSampling = Sampling()
 
-    // Gives the engine one set of sampling numbers and the stop text.
-    // Runs ON THE WORKER THREAD (like every engine call).
     private fun applySamplingOn(b: LlamaBridge, s: Sampling) {
         b.setSampling(s.temp, s.topK, s.topP, s.minP, s.repeatPenalty, s.seed)
         b.setStopSequence(s.stopSequence.toByteArray(Charsets.UTF_8))
-        b.setReasoningEffort(s.reasoningEffort)      // LEVELS
+        b.setReasoningEffort(s.reasoningEffort)
     }
 
-    /**
-     * PARAMS: the user changed a sampling setting. Call it from any thread.
-     * The numbers are remembered at once and given to the engine on the
-     * worker thread, so if Gemma is writing an answer right now, the change
-     * waits until that answer is done (it is never applied in the middle).
-     * If no model is loaded, the engine just stores the numbers; they are
-     * used when a model is loaded.
-     */
+    private fun applySamplingOnLiteRt(s: Sampling) {
+        LiteRtEngine.setSampling(s.temp, s.topK, s.topP, s.seed)
+        LiteRtEngine.setStopSequence(s.stopSequence)
+    }
+
     fun setSampling(s: Sampling) {
         currentSampling = s
         worker.execute {
             try {
-                bridge?.let { applySamplingOn(it, s) }
+                if (isLiteRt) {
+                    applySamplingOnLiteRt(s)
+                } else {
+                    bridge?.let { applySamplingOn(it, s) }
+                }
             } catch (t: Throwable) {
-                // Nothing to do: sampling is a convenience, not a must.
+                // Sampling is a convenience, not a must.
             }
         }
     }
@@ -342,54 +145,30 @@ object EngineManager {
     // -----------------------------------------------------------------
     // PHASE 3: one old message, handed over by the ChatViewModel
     // -----------------------------------------------------------------
-    /**
-     * isUser = true for your message, false for Gemma's answer.
-     * text   = only the visible text (never the thinking text).
-     */
     class HistoryItem(val isUser: Boolean, val text: String)
 
-    /**
-     * PHASE 3: set by ChatViewModel. It returns the messages of the chat that
-     * is open on screen RIGHT NOW (oldest first). load() reads it, so that
-     * after a model reload the open chat is put back into Gemma's head.
-     * null = nothing to replay (a fresh chat).
-     */
     @Volatile var historyProvider: (() -> List<HistoryItem>)? = null
 
     // -----------------------------------------------------------------
     // Result of one generate() call
     // -----------------------------------------------------------------
     class Result(
-        val answer: String,               // final answer ("" if none)
-        val thinking: String,             // thinking text ("" if none)
-        val tokenCount: Int?,             // tokens written, or null if unknown
-        val tokensPerSecond: Float?,      // writing speed, or null if unknown
-        val stopped: Boolean,             // true if the user pressed stop
-        val error: String?                // plain-words problem, or null if all went well
+        val answer: String,
+        val thinking: String,
+        val tokenCount: Int?,
+        val tokensPerSecond: Float?,
+        val stopped: Boolean,
+        val error: String?
     )
 
     // -----------------------------------------------------------------
     // PHASE 4: result of one classifyBatch() call
     // -----------------------------------------------------------------
-    /**
-     * items     STEP 7: the PERSONAL messages Gemma found, each with its
-     *           number (1 = first message of the batch) and its tags. An
-     *           EMPTY list is a valid answer ("none is personal"). null =
-     *           the reply could not be understood, even after the second
-     *           try (see "error" and "cancelled" first).
-     * cancelled true if the user cancelled while the batch was running.
-     * error     a plain-words problem (for example "conversation too
-     *           long"), or null.
-     *
-     * Rule for the caller: ONLY when items != null may the marker move
-     * forward. In every other case the batch must be treated as NOT done.
-     */
     class BatchResult(
         val items: List<MemoryPrompts.PersonalItem>?,
         val cancelled: Boolean,
         val error: String?
     ) {
-        /** Only the numbers of the personal messages (no tags), or null. */
         val personal: List<Int>?
             get() = items?.map { it.number }
     }
@@ -397,16 +176,6 @@ object EngineManager {
     // -----------------------------------------------------------------
     // STEP 7: result of embedTexts()
     // -----------------------------------------------------------------
-    /**
-     * vectors   one vector per text, in the same order, when ALL texts were
-     *           embedded. null when the job did not finish (see below).
-     * cancelled true if the user cancelled.
-     * error     a plain-words problem, or null. (Also used when Gemma could
-     *           not be loaded again: then the engine state is ERROR.)
-     *
-     * Vectors are only handed over when the whole job worked, so the caller
-     * never saves half a batch.
-     */
     class EmbedResult(
         val vectors: List<FloatArray>?,
         val cancelled: Boolean,
@@ -416,45 +185,25 @@ object EngineManager {
     // -----------------------------------------------------------------
     // STEP 7: the model swap handle (used by deep search and embedTexts)
     // -----------------------------------------------------------------
-    /**
-     * The handle that a deep search gets for the time of ONE tool call. It
-     * lives ONLY on the engine's worker thread and ONLY while the tool runs.
-     *
-     * What it does, in order:
-     *   1) useEmbedder(path) / useReranker(path): frees Gemma (the first
-     *      time), frees the other search model if one is loaded, and loads
-     *      the one asked for. Only ONE model is in RAM at any time.
-     *      Returns null when it worked, or a plain-words problem text.
-     *   2) embed(text) / rerank(query, document): use the loaded search model.
-     *   3) When the tool returns, EngineManager closes the swap: the search
-     *      model is freed and Gemma is loaded AGAIN (the conversation is
-     *      still there; see the notes at the top of this file).
-     * The tool never has to load or free Gemma itself.
-     */
     class SearchSwap internal constructor(
         private val b: LlamaBridge,
         private val threads: Int,
+        private val mainIsLiteRt: Boolean,
         private val reloadMain: () -> String?
     ) {
-        // Gemma has been freed by this swap (so it must be loaded again).
         private var mainFreed = false
-
-        // A search model is loaded right now.
         private var auxLoaded = false
 
-        /**
-         * STOP FIX: true when the user has pressed Stop. A slow tool (the deep
-         * search) checks this between its steps and ends early. The swap is
-         * still closed normally afterwards (Gemma is loaded again).
-         */
         val isStopRequested: Boolean
             get() = stopRequested
 
-        // Frees what is loaded and loads the search model [path] of this [kind]
-        // (LlamaBridge.KIND_EMBEDDER or KIND_RERANKER). Returns null = ok.
         private fun loadAux(path: String, kind: Int): String? {
             if (!mainFreed) {
-                b.unload()                      // frees Gemma, KEEPS the conversation
+                if (mainIsLiteRt) {
+                    LiteRtEngine.unload()
+                } else {
+                    b.unload()
+                }
                 mainFreed = true
             }
             if (auxLoaded) {
@@ -472,38 +221,26 @@ object EngineManager {
                 1 -> "The search model file could not be loaded (wrong file or not enough RAM)."
                 2 -> "The search model loaded but its context could not be created."
                 3 -> "Unknown search model kind."
-                4 -> "Gemma is still loaded, so the search model could not be loaded."
+                4 -> "The main model is still loaded, so the search model could not be loaded."
                 else -> "Loading the search model failed (code $rc)."
             }
         }
 
-        /** Loads the embedder (bge-m3), freeing Gemma first. null = ok, else the problem. */
         fun useEmbedder(path: String): String? = loadAux(path, LlamaBridge.KIND_EMBEDDER)
 
-        /** Loads the reranker, freeing Gemma or the embedder first. null = ok, else the problem. */
         fun useReranker(path: String): String? = loadAux(path, LlamaBridge.KIND_RERANKER)
 
-        /**
-         * The vector of [text] (normalized, 1024 numbers for bge-m3), or null
-         * when no embedder is loaded or the text could not be embedded.
-         */
         fun embed(text: String): FloatArray? {
             if (!auxLoaded) return null
             return b.embed(text.toByteArray(Charsets.UTF_8))
         }
 
-        /**
-         * How relevant [document] is for [query] (higher = more relevant), or
-         * null when no reranker is loaded or the pair could not be scored.
-         */
         fun rerank(query: String, document: String): Float? {
             if (!auxLoaded) return null
             val score = b.rerankScore(query.toByteArray(Charsets.UTF_8), document.toByteArray(Charsets.UTF_8))
-            return if (score <= -1e5f) null else score      // -1e6 is the engine's "error"
+            return if (score <= -1e5f) null else score
         }
 
-        // Called by EngineManager when the tool is done: frees the search
-        // model and loads Gemma again. Returns null = ok, or the problem.
         internal fun close(): String? {
             if (auxLoaded) {
                 try {
@@ -520,27 +257,8 @@ object EngineManager {
     }
 
     // -----------------------------------------------------------------
-    // STEP 6 / STEP 7: a tool that Gemma may call during generate()
+    // STEP 6 / STEP 7: a tool that the model may call during generate()
     // -----------------------------------------------------------------
-    /**
-     * name, description, parametersJson  what Gemma reads about the tool
-     *     (the parameters are a JSON schema). For the light search see
-     *     MemorySearch.kt.
-     * run  (light tools) does the work when Gemma calls the tool. It is
-     *     called ON THE WORKER THREAD (so it may block for a moment, but
-     *     must not touch the screen). It gets:
-     *       argsJson     the arguments of the call, as JSON text
-     *       tokenBudget  how many tokens the result text may use
-     *       countTokens  counts the tokens of a text (exact with Gemma's
-     *                    tokenizer; a safe guess while Gemma is unloaded)
-     *     and returns the result text that Gemma reads. It should never
-     *     throw; if it does, Gemma is told that the tool failed.
-     * runDeep  STEP 7: for a tool that needs the search models. The same,
-     *     plus a SearchSwap (see above): Gemma is unloaded while the tool
-     *     uses the swap, and loaded again afterwards. If a tool has runDeep,
-     *     it is used and "run" is ignored.
-     * A tool must have run or runDeep.
-     */
     class ToolRunner(
         val name: String,
         val description: String,
@@ -549,26 +267,16 @@ object EngineManager {
         val runDeep: ((argsJson: String, tokenBudget: Int, countTokens: (String) -> Int, swap: SearchSwap) -> String)? = null
     )
 
-    // What running one tool gave: the text for Gemma, and a problem text if
-    // Gemma could not be loaded again afterwards.
     private class ToolOutcome(val text: String, val reloadError: String?)
 
     // -----------------------------------------------------------------
-    // PHASE 3: numbers used when an old chat is put back into Gemma
+    // PHASE 3: numbers used when an old chat is put back into context
     // -----------------------------------------------------------------
-
-    // Room kept free for Gemma's NEXT reply (in tokens). Thinking needs more.
     private const val REPLY_RESERVE_THINKING = 1000
     private const val REPLY_RESERVE_NORMAL = 500
-
-    // Room kept free for your NEXT message plus the chat-template markers.
-    // (We cannot know how long your next message will be, so we guess.)
     private const val NEXT_USER_MESSAGE_ROOM = 300
-
-    // Every message costs a few extra tokens for the template markers.
     private const val PER_MESSAGE_OVERHEAD = 8
 
-    // The hidden title request.
     private const val TITLE_MAX_TOKENS = 16
     private const val TITLE_MAX_CHARS = 60
     private const val TITLE_PROMPT =
@@ -576,44 +284,29 @@ object EngineManager {
         "in the same language as my first message. " +
         "Reply with the title only: no quotes, no full stop."
 
-    // PHASE 4: how many times one batch is tried when Gemma's reply cannot
-    // be understood (1 first try + 1 more try).
     private const val MEMORY_ATTEMPTS = 2
-
-    // STEP 6: how many tool calls are served for ONE answer. (Gemma asks, we
-    // answer: that is one round. A second round lets Gemma narrow its search.)
     private const val MAX_TOOL_ROUNDS = 2
 
     // -----------------------------------------------------------------
     // Private parts
     // -----------------------------------------------------------------
-
-    // The ONE background thread that runs every engine call.
     private val worker = Executors.newSingleThreadExecutor()
-
-    // Used to send results back to the main (screen) thread.
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    // The native engine. It is created on the worker thread in init().
-    // "@Volatile" = a change made by one thread is seen by all threads.
     @Volatile private var bridge: LlamaBridge? = null
-
-    // True after init() was called once (so we never start twice).
     @Volatile private var started = false
-
-    // Set to true when the user presses stop. The streaming listener
-    // reads it and tells the C++ code to finish.
     @Volatile private var stopRequested = false
 
-    // PHASE 3: the context size the model was loaded with (0 = nothing loaded).
     @Volatile private var loadedContext = 0
-
-    // STEP 7: how Gemma was loaded, so it can be loaded AGAIN after a model
-    // swap. (loadedContext is above.)
     @Volatile private var loadedPath = ""
     @Volatile private var loadedThreads = 4
+    @Volatile private var loadedFormat: ModelFormat = ModelFormat.GGUF
+    @Volatile private var liteRtBackendMode: LiteRtBackendMode = LiteRtBackendMode.AUTO
+    @Volatile private var liteRtCacheDir: String? = null
 
-    // Run something on the main thread (now if we are already there).
+    private val isLiteRt: Boolean
+        get() = loadedFormat == ModelFormat.LITERT_LM
+
     private fun onMain(block: () -> Unit) {
         if (Looper.myLooper() == Looper.getMainLooper()) block() else mainHandler.post(block)
     }
@@ -640,13 +333,11 @@ object EngineManager {
         }
     }
 
-    // Change the state from any thread.
     private fun setState(newState: State, message: String = "") {
         onMain {
             state = newState
             errorMessage = message
-            searchingMemory = false          // STEP 6: a new state ends any search
-            // Any state other than THINKING means the busy phases are over.
+            searchingMemory = false
             if (newState != State.THINKING) {
                 answering = false
                 thinkingSeen = false
@@ -655,51 +346,36 @@ object EngineManager {
     }
 
     // -----------------------------------------------------------------
-    // 1) init: start the engine (call ONCE when the app starts)
+    // 1) init / LiteRT configuration
     // -----------------------------------------------------------------
-    /**
-     * nativeLibDir = applicationInfo.nativeLibraryDir (the folder where
-     * Android put our .so files). llama.cpp loads its CPU backends from there.
-     */
-    fun init(nativeLibDir: String) {
+    fun init(nativeLibDir: String, cacheDir: String? = null) {
+        if (cacheDir != null) {
+            liteRtCacheDir = cacheDir.takeIf { it.isNotBlank() }
+        }
         if (started) return
         started = true
         worker.execute {
             try {
-                // Creating LlamaBridge loads libhaven-engine.so.
                 val b = LlamaBridge()
                 b.init(nativeLibDir)
                 bridge = b
             } catch (t: Throwable) {
-                // For example UnsatisfiedLinkError if the library is missing.
                 setState(State.ERROR, "Could not start the engine: " + (t.message ?: t.javaClass.simpleName))
             }
         }
     }
 
+    fun setCacheDir(cacheDir: String?) {
+        liteRtCacheDir = cacheDir?.takeIf { it.isNotBlank() }
+    }
+
+    fun setLiteRtBackend(modeId: String) {
+        liteRtBackendMode = LiteRtBackendMode.fromId(modeId)
+    }
+
     // -----------------------------------------------------------------
-    // 2) load: read the GGUF file into RAM
+    // 2) load: auto-detects .gguf (llama.cpp) vs .litertlm (LiteRT-LM)
     // -----------------------------------------------------------------
-    /**
-     * Loads the model. If another model is loaded, it is unloaded first.
-     * onDone(null) = success, onDone("text") = the problem in plain words.
-     * onDone always runs on the main thread.
-     *
-     * PHASE 3: after a successful load, the chat that is open on screen
-     * (historyProvider) is replayed into the engine, newest messages first
-     * until the context is full. "thinking" only decides how much room is
-     * kept for the reply (1000 tokens with thinking, 500 without).
-     * It has a default value, so older calls without it still work.
-     *
-     * STEP 7: the path and the thread count are remembered, so Gemma can be
-     * loaded again after a model swap.
-     *
-     * PARAMS: "sampling" (default null) = the sampling numbers and the stop
-     * text the user chose. If given, they are remembered and applied right
-     * after the model is loaded. With null, the ones used last stay (at the
-     * very start of the app: the old fixed numbers). After a successful
-     * load, the facts of the GGUF file are read into modelInfo.
-     */
     fun load(
         path: String,
         contextSize: Int,
@@ -707,15 +383,14 @@ object EngineManager {
         systemPrompt: String,
         thinking: Boolean = true,
         sampling: Sampling? = null,
+        liteRtBackend: String? = null,
         onDone: (String?) -> Unit
     ) {
-        // PHASE 3: "isBusy" now also covers NAMING (and, PHASE 4, MEMORIZING).
         if (isBusy) {
             onDone("The engine is busy. Wait a moment and try again.")
             return
         }
 
-        // Check the file BEFORE the heavy work, to give a clear message.
         val file = File(path)
         if (!file.exists()) {
             val msg = "Model file not found: $path"
@@ -730,14 +405,16 @@ object EngineManager {
             return
         }
 
+        val format = ModelStore.formatForPath(path) ?: ModelFormat.GGUF
+        if (liteRtBackend != null) {
+            liteRtBackendMode = LiteRtBackendMode.fromId(liteRtBackend)
+        }
+
         modelName = file.nameWithoutExtension
         setState(State.LOADING)
 
-        // PARAMS: remember the user's sampling (applied after the load below).
         if (sampling != null) currentSampling = sampling
 
-        // PHASE 3: take a copy of the open chat NOW, on the main thread
-        // (the screen's data must not be read from the worker thread).
         val history: List<HistoryItem> = try {
             historyProvider?.invoke() ?: emptyList()
         } catch (t: Throwable) {
@@ -746,81 +423,103 @@ object EngineManager {
 
         worker.execute {
             withThreadPriority(Process.THREAD_PRIORITY_MORE_FAVORABLE) {
-            val b = bridge
-            if (b == null) {
-                val msg = if (errorMessage.isNotEmpty()) errorMessage else "The engine is not started yet. Try again."
-                setState(State.ERROR, msg)
-                onMain { onDone(msg) }
-                return@withThreadPriority
-            }
-            try {
-                b.unload()   // free an older model if there is one
-                loadedContext = 0
-                onMain { modelInfo = emptyMap() }       // PARAMS: the old model's facts are gone
-                val rc = b.loadModel(path, contextSize, threads)
-                if (rc != 0) {
-                    val why = when (rc) {
-                        1 -> "The model file could not be loaded (wrong file or not enough RAM)."
-                        2 -> "The model loaded but the context could not be created. Try a smaller context size."
-                        else -> "Loading failed (code $rc)."
-                    }
-                    val msg = why + " " + b.lastLog().takeLast(150)
-                    setState(State.ERROR, msg.trim())
-                    onMain { onDone(msg.trim()) }
-                } else {
-                    loadedContext = contextSize
-                    loadedPath = path                 // STEP 7: remembered for a reload
-                    loadedThreads = threads           // STEP 7
-
-                    // PARAMS: give the engine the user's sampling and stop text,
-                    // then read what the GGUF file says about this model.
-                    // Both are optional extras: a problem here must never make
-                    // the load fail.
-                    try {
-                        applySamplingOn(b, currentSampling)
-                    } catch (t: Throwable) {
-                        // nothing to do
-                    }
-                    val facts: Map<String, String> = try {
-                        LlamaBridge.parseModelInfo(b.modelInfo())
-                    } catch (t: Throwable) {
-                        emptyMap()
-                    }
-                    onMain { modelInfo = facts }
-
-                    // Start the conversation with the system prompt, and
-                    // (PHASE 3) put the open chat back, as much as fits.
-                    replayOnWorker(b, systemPrompt, history, thinking)
-                    setState(State.READY)
-                    onMain { onDone(null) }
+                val b = bridge
+                if (b == null && format == ModelFormat.GGUF) {
+                    val msg = if (errorMessage.isNotEmpty()) errorMessage else "The engine is not started yet. Try again."
+                    setState(State.ERROR, msg)
+                    onMain { onDone(msg) }
+                    return@withThreadPriority
                 }
-            } catch (t: Throwable) {
-                val msg = "Loading failed: " + (t.message ?: t.javaClass.simpleName)
-                setState(State.ERROR, msg)
-                onMain { onDone(msg) }
-            }
+                try {
+                    b?.unload()
+                    LiteRtEngine.unload()
+                    loadedContext = 0
+                    onMain { modelInfo = emptyMap() }
+
+                    if (format == ModelFormat.LITERT_LM) {
+                        val rc = LiteRtEngine.loadModel(
+                            path = path,
+                            nCtx = contextSize,
+                            threads = threads,
+                            cacheDir = liteRtCacheDir,
+                            mode = liteRtBackendMode
+                        )
+                        if (rc != 0) {
+                            val detail = LiteRtEngine.lastLogText.takeLast(200).trim()
+                            val msg = if (detail.isNotEmpty()) {
+                                "Could not load LiteRT-LM model: $detail"
+                            } else {
+                                "Could not load LiteRT-LM model (code $rc)."
+                            }
+                            setState(State.ERROR, msg)
+                            onMain { onDone(msg) }
+                        } else {
+                            loadedFormat = ModelFormat.LITERT_LM
+                            loadedContext = contextSize
+                            loadedPath = path
+                            loadedThreads = threads
+
+                            try {
+                                applySamplingOnLiteRt(currentSampling)
+                            } catch (_: Throwable) {
+                            }
+                            val facts: Map<String, String> = try {
+                                LlamaBridge.parseModelInfo(LiteRtEngine.modelInfoText())
+                            } catch (_: Throwable) {
+                                emptyMap()
+                            }
+                            onMain { modelInfo = facts }
+
+                            replayOnWorker(b, systemPrompt, history, thinking)
+                            setState(State.READY)
+                            onMain { onDone(null) }
+                        }
+                    } else {
+                        val nnBridge = b!!
+                        val rc = nnBridge.loadModel(path, contextSize, threads)
+                        if (rc != 0) {
+                            val why = when (rc) {
+                                1 -> "The model file could not be loaded (wrong file or not enough RAM)."
+                                2 -> "The model loaded but the context could not be created. Try a smaller context size."
+                                else -> "Loading failed (code $rc)."
+                            }
+                            val msg = (why + " " + nnBridge.lastLog().takeLast(150)).trim()
+                            setState(State.ERROR, msg)
+                            onMain { onDone(msg) }
+                        } else {
+                            loadedFormat = ModelFormat.GGUF
+                            loadedContext = contextSize
+                            loadedPath = path
+                            loadedThreads = threads
+
+                            try {
+                                applySamplingOn(nnBridge, currentSampling)
+                            } catch (_: Throwable) {
+                            }
+                            val facts: Map<String, String> = try {
+                                LlamaBridge.parseModelInfo(nnBridge.modelInfo())
+                            } catch (_: Throwable) {
+                                emptyMap()
+                            }
+                            onMain { modelInfo = facts }
+
+                            replayOnWorker(nnBridge, systemPrompt, history, thinking)
+                            setState(State.READY)
+                            onMain { onDone(null) }
+                        }
+                    }
+                } catch (t: Throwable) {
+                    val msg = "Loading failed: " + (t.message ?: t.javaClass.simpleName)
+                    setState(State.ERROR, msg)
+                    onMain { onDone(msg) }
+                }
             }
         }
     }
 
     // -----------------------------------------------------------------
-    // PHASE 3: openChat: put an OLD chat into Gemma's head
+    // PHASE 3: openChat: put an OLD chat into context
     // -----------------------------------------------------------------
-    /**
-     * Call this when the user taps an old chat in the drawer.
-     * history = the chat's messages, oldest first.
-     *
-     * What it does: starts a clean conversation with the system prompt, then
-     * adds the NEWEST messages that fit into the context window. Older ones
-     * stay in the database and on screen, Gemma just does not re-read them.
-     *
-     * onDone (main thread) gets:
-     *   n >= 0 : n messages were put into Gemma's head
-     *   -1     : the engine is busy, nothing was done (try again later)
-     * If no model is loaded yet, nothing is done now and onDone(0) is called:
-     * the chat is replayed automatically when the model is loaded
-     * (see historyProvider).
-     */
     fun openChat(
         systemPrompt: String,
         history: List<HistoryItem>,
@@ -831,39 +530,33 @@ object EngineManager {
             State.READY -> worker.execute {
                 val b = bridge
                 val n = try {
-                    if (b != null) replayOnWorker(b, systemPrompt, history, thinking) else 0
-                } catch (t: Throwable) {
+                    if (isLiteRt || b != null) replayOnWorker(b, systemPrompt, history, thinking) else 0
+                } catch (_: Throwable) {
                     0
                 }
                 onMain { onDone(n) }
             }
             State.NOT_LOADED, State.ERROR -> onDone(0)
-            else -> onDone(-1)    // loading, answering, naming or memorizing
+            else -> onDone(-1)
         }
     }
 
-    // Runs ON THE WORKER THREAD. Starts a new conversation and adds the
-    // newest messages that fit. Returns how many messages were added.
     private fun replayOnWorker(
-        b: LlamaBridge,
+        b: LlamaBridge?,
         systemPrompt: String,
         history: List<HistoryItem>,
         thinking: Boolean
     ): Int {
-        // Always start clean (this also empties the old KV cache).
-        b.resetChat(systemPrompt.toByteArray(Charsets.UTF_8))
+        if (isLiteRt) {
+            LiteRtEngine.resetChat(systemPrompt)
+        } else {
+            b?.resetChat(systemPrompt.toByteArray(Charsets.UTF_8))
+        }
         if (history.isEmpty()) return 0
 
-        // How many tokens may the old messages use?
-        //   context window
-        //   - the system prompt
-        //   - room for Gemma's next reply (1000 thinking, 500 normal)
-        //   - room for the user's next message
         val reserve = if (thinking) REPLY_RESERVE_THINKING else REPLY_RESERVE_NORMAL
         var budget = loadedContext - tokensOf(b, systemPrompt) - reserve - NEXT_USER_MESSAGE_ROOM
 
-        // Walk from the NEWEST message to the oldest. Stop at the first one
-        // that does not fit (so we never skip a message and keep a gap).
         val picked = ArrayList<HistoryItem>()
         var i = history.size - 1
         while (i >= 0) {
@@ -873,64 +566,72 @@ object EngineManager {
             picked.add(history[i])
             i--
         }
-        picked.reverse()   // back to oldest first
+        picked.reverse()
 
-        // Gemma's chat template wants: user, assistant, user, assistant...
-        // Clean up gaps (for example a stopped answer that was never saved).
         val cleaned = ArrayList<HistoryItem>()
         for (m in picked) {
-            // Two messages from the same side in a row: keep only the newer.
             if (cleaned.isNotEmpty() && cleaned[cleaned.size - 1].isUser == m.isUser) {
                 cleaned.removeAt(cleaned.size - 1)
             }
             cleaned.add(m)
         }
-        // Must START with a user message ...
         while (cleaned.isNotEmpty() && !cleaned[0].isUser) cleaned.removeAt(0)
-        // ... and END with an answer (the next message is a user message).
         if (cleaned.isNotEmpty() && cleaned[cleaned.size - 1].isUser) {
             cleaned.removeAt(cleaned.size - 1)
         }
 
         for (m in cleaned) {
-            b.appendMessage(if (m.isUser) "user" else "assistant", m.text.toByteArray(Charsets.UTF_8))
+            val role = if (m.isUser) "user" else "assistant"
+            if (isLiteRt) {
+                LiteRtEngine.appendMessage(role, m.text)
+            } else {
+                b?.appendMessage(role, m.text.toByteArray(Charsets.UTF_8))
+            }
         }
         return cleaned.size
     }
 
-    // Exact token count of a text (Gemma's own tokenizer). If the engine
-    // says "no model" (-1, for example while Gemma is unloaded for a model
-    // swap), use a safe guess: 1 token per 3 characters.
-    private fun tokensOf(b: LlamaBridge, text: String): Int {
+    private fun tokensOf(b: LlamaBridge?, text: String): Int {
         if (text.isEmpty()) return 0
-        val n = b.countTokens(text.toByteArray(Charsets.UTF_8))
+        if (isLiteRt) return LiteRtEngine.countTokensApprox(text)
+        val n = b?.countTokens(text.toByteArray(Charsets.UTF_8)) ?: -1
         return if (n >= 0) n else text.length / 3 + 1
     }
 
-    // STEP 7: loads Gemma AGAIN after a model swap, with the same path,
-    // context and threads as before. Runs ON THE WORKER THREAD.
-    // The C++ engine kept the conversation while the model was out, so
-    // nothing else has to be put back. (PARAMS: it also kept the sampling
-    // numbers and the stop text, so the new sampler is built from them.)
-    // Returns null = ok, or a plain-words problem text.
     private fun reloadMainOnWorker(b: LlamaBridge): String? {
         return try {
-            val rc = b.loadModel(loadedPath, loadedContext, loadedThreads)
-            if (rc == 0) {
-                null
+            if (isLiteRt) {
+                val rc = LiteRtEngine.loadModel(
+                    path = loadedPath,
+                    nCtx = loadedContext,
+                    threads = loadedThreads,
+                    cacheDir = liteRtCacheDir,
+                    mode = liteRtBackendMode
+                )
+                if (rc == 0) {
+                    try {
+                        applySamplingOnLiteRt(currentSampling)
+                    } catch (_: Throwable) {
+                    }
+                    null
+                } else {
+                    "LiteRT-LM model could not be loaded again after the search: " +
+                            LiteRtEngine.lastLogText.takeLast(150).trim()
+                }
             } else {
-                "Gemma could not be loaded again after the search (code $rc). " +
-                        b.lastLog().takeLast(150).trim()
+                val rc = b.loadModel(loadedPath, loadedContext, loadedThreads)
+                if (rc == 0) {
+                    null
+                } else {
+                    "Gemma could not be loaded again after the search (code $rc). " +
+                            b.lastLog().takeLast(150).trim()
+                }
             }
         } catch (t: Throwable) {
-            "Gemma could not be loaded again after the search: " + (t.message ?: t.javaClass.simpleName)
+            "The main model could not be loaded again after the search: " + (t.message ?: t.javaClass.simpleName)
         }
     }
 
-    // STEP 7: runs ONE tool call. Runs ON THE WORKER THREAD.
-    // A light tool just runs. A deep tool gets a SearchSwap, and after it
-    // returns the swap is closed: the search model is freed and Gemma is
-    // loaded again (reloadError tells if that failed).
     private fun runToolOnWorker(
         b: LlamaBridge,
         runner: ToolRunner,
@@ -941,10 +642,10 @@ object EngineManager {
 
         val deep = runner.runDeep
         if (deep != null) {
-            val swap = SearchSwap(b, loadedThreads) { reloadMainOnWorker(b) }
+            val swap = SearchSwap(b, loadedThreads, isLiteRt) { reloadMainOnWorker(b) }
             val text = try {
                 deep(argsJson, tokenBudget, counter, swap)
-            } catch (t: Throwable) {
+            } catch (_: Throwable) {
                 "The deep search failed. Tell the user you could not look."
             }
             val reloadError = swap.close()
@@ -954,32 +655,15 @@ object EngineManager {
         val light = runner.run
         val text = try {
             if (light != null) light(argsJson, tokenBudget, counter) else "This tool cannot run."
-        } catch (t: Throwable) {
+        } catch (_: Throwable) {
             "The search failed. Tell the user you could not look."
         }
         return ToolOutcome(text, null)
     }
 
     // -----------------------------------------------------------------
-    // 3) generate: ask Gemma one question and stream the answer
+    // 3) generate: ask the loaded model one question and stream the answer
     // -----------------------------------------------------------------
-    /**
-     * onThinking / onAnswer get small pieces of text while Gemma writes
-     * (on the main thread). onDone runs once at the end with the full Result.
-     *
-     * STEP 6 / STEP 7 (the new parameters have default values):
-     *   tool       a tool Gemma may call during this answer, or null for none.
-     *   tools      STEP 7: more tools (for example the deep search) next to
-     *              [tool]. Gemma picks one by its name.
-     *   onRestart  called (main thread) when Gemma has asked for a tool and
-     *              the answer starts again after the tool result. The caller
-     *              should throw away the thinking and answer pieces it
-     *              collected so far: they were only the lead-in to the
-     *              call. The final texts come in the Result.
-     *
-     * PARAMS: a normal answer uses the user's sampling (currentSampling),
-     * which the engine already holds (see load() and setSampling()).
-     */
     fun generate(
         userText: String,
         maxNewTokens: Int,
@@ -994,8 +678,8 @@ object EngineManager {
         if (state != State.READY) {
             val msg = when (state) {
                 State.THINKING -> "Gemma is still answering."
-                State.NAMING -> "Gemma is still naming the chat. Try again in a moment."   // PHASE 3
-                State.MEMORIZING -> "Gemma is still saving memories. Try again in a moment."   // PHASE 4
+                State.NAMING -> "Gemma is still naming the chat. Try again in a moment."
+                State.MEMORIZING -> "Gemma is still saving memories. Try again in a moment."
                 else -> "No model is loaded. Open Settings and tap Load Model."
             }
             onDone(Result("", "", null, null, false, msg))
@@ -1003,177 +687,171 @@ object EngineManager {
         }
 
         stopRequested = false
-        answering = false            // a new turn starts in the "reading" phase
+        answering = false
         thinkingSeen = false
         setState(State.THINKING)
 
         worker.execute {
             withThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY) {
-            val b = bridge
-            if (b == null) {
-                setState(State.ERROR, "The engine is not started.")
-                onMain { onDone(Result("", "", null, null, false, "The engine is not started.")) }
-                return@withThreadPriority
-            }
+                val b = bridge
+                if (b == null) {
+                    setState(State.ERROR, "The engine is not started.")
+                    onMain { onDone(Result("", "", null, null, false, "The engine is not started.")) }
+                    return@withThreadPriority
+                }
 
-            // Receives the pieces from C++ (called on the worker thread).
-            val listener = object : ChatListener {
-                override fun onDelta(kind: Int, bytes: ByteArray): Boolean {
-                    val piece = String(bytes, Charsets.UTF_8)
-                    onMain {
-                        if (kind == ChatListener.THINKING) {
-                            // First thinking text: the chip changes to "Thinking...".
-                            thinkingSeen = true
-                            onThinking(piece)
+                val listener = object : ChatListener {
+                    override fun onDelta(kind: Int, bytes: ByteArray): Boolean {
+                        val piece = String(bytes, Charsets.UTF_8)
+                        onMain {
+                            if (kind == ChatListener.THINKING) {
+                                thinkingSeen = true
+                                onThinking(piece)
+                            } else {
+                                answering = true
+                                onAnswer(piece)
+                            }
+                        }
+                        return !stopRequested
+                    }
+                }
+
+                val allTools = listOfNotNull(tool) + tools
+                var swapFailure: String? = null
+                val usingLiteRt = isLiteRt
+
+                val result: Result = try {
+                    if (usingLiteRt) {
+                        LiteRtEngine.clearTools()
+                        for (t in allTools) {
+                            LiteRtEngine.addTool(t.name, t.description, t.parametersJson)
+                        }
+                    } else {
+                        b.clearTools()
+                        for (t in allTools) {
+                            b.addTool(
+                                t.name,
+                                t.description.toByteArray(Charsets.UTF_8),
+                                t.parametersJson.toByteArray(Charsets.UTF_8)
+                            )
+                        }
+                    }
+
+                    var stats = if (usingLiteRt) {
+                        LiteRtEngine.generate(userText, maxNewTokens, thinking, listener)
+                    } else {
+                        b.generate(userText.toByteArray(Charsets.UTF_8), maxNewTokens, thinking, listener)
+                    }
+
+                    var rounds = 0
+                    var gaveUp = false
+                    while (true) {
+                        if (allTools.isEmpty() || stopRequested ||
+                            stats.startsWith("ERROR") || stats.startsWith("STOPPED")
+                        ) break
+
+                        val calls = if (usingLiteRt) LiteRtEngine.lastToolCalls else b.lastToolCalls()
+                        if (calls.isEmpty()) break
+
+                        if (rounds >= MAX_TOOL_ROUNDS) {
+                            gaveUp = true
+                            break
+                        }
+                        rounds++
+
+                        onMain {
+                            answering = false
+                            thinkingSeen = false
+                            searchingMemory = true
+                            onRestart()
+                        }
+
+                        val budget = MemorySearch.tokenBudget(loadedContext)
+                        for (call in calls) {
+                            val runner = allTools.firstOrNull { it.name == call.name }
+                            val text: String
+                            if (runner == null) {
+                                text = "There is no tool with this name. Answer without it."
+                            } else if (stopRequested) {
+                                text = "The user pressed Stop. Do not search any more."
+                            } else {
+                                val outcome = runToolOnWorker(b, runner, call.argumentsJson, budget)
+                                text = outcome.text
+                                if (outcome.reloadError != null) swapFailure = outcome.reloadError
+                            }
+                            if (swapFailure == null) {
+                                if (usingLiteRt) {
+                                    LiteRtEngine.addToolResult(call.name, text)
+                                } else {
+                                    b.addToolResult(call.id, call.name, text.toByteArray(Charsets.UTF_8))
+                                }
+                            }
+                        }
+
+                        onMain { searchingMemory = false }
+
+                        if (swapFailure != null) break
+
+                        if (stopRequested) {
+                            stats = "STOPPED while searching memories"
+                            break
+                        }
+
+                        stats = if (usingLiteRt) {
+                            LiteRtEngine.generate("", maxNewTokens, thinking, listener)
                         } else {
-                            // First answer text: the chip changes to "Writing...".
-                            answering = true
-                            onAnswer(piece)
-                        }
-                    }
-                    // Returning false tells C++ to stop writing.
-                    return !stopRequested
-                }
-            }
-
-            // STEP 7: all the tools of this answer, and a problem text if
-            // Gemma could not be loaded again after a deep search.
-            val allTools = listOfNotNull(tool) + tools
-            var swapFailure: String? = null
-
-            val result: Result = try {
-                // STEP 6: the tools are registered only for this answer. First
-                // remove anything left over (the tool list is global in C++).
-                b.clearTools()
-                for (t in allTools) {
-                    b.addTool(
-                        t.name,
-                        t.description.toByteArray(Charsets.UTF_8),
-                        t.parametersJson.toByteArray(Charsets.UTF_8)
-                    )
-                }
-
-                var stats = b.generate(userText.toByteArray(Charsets.UTF_8), maxNewTokens, thinking, listener)
-
-                // STEP 6: the tool loop. As long as Gemma ends its turn with a
-                // CALL (and not with an answer), run the tool, give Gemma the
-                // result and let it continue.
-                var rounds = 0
-                var gaveUp = false
-                while (true) {
-                    if (allTools.isEmpty() || stopRequested ||
-                        stats.startsWith("ERROR") || stats.startsWith("STOPPED")
-                    ) break
-
-                    val calls = b.lastToolCalls()
-                    if (calls.isEmpty()) break          // a normal answer: done
-
-                    if (rounds >= MAX_TOOL_ROUNDS) {    // Gemma keeps asking: give up
-                        gaveUp = true
-                        break
-                    }
-                    rounds++
-
-                    // The pieces streamed so far were only the lead-in to the
-                    // call. Tell the screen to start the bubble again, and show
-                    // "Searching memories..." while the tool runs.
-                    onMain {
-                        answering = false
-                        thinkingSeen = false
-                        searchingMemory = true
-                        onRestart()
-                    }
-
-                    val budget = MemorySearch.tokenBudget(loadedContext)
-                    for (call in calls) {
-                        val runner = allTools.firstOrNull { it.name == call.name }
-                        val text: String
-                        if (runner == null) {
-                            text = "There is no tool with this name. Answer without it."
-                        } else if (stopRequested) {
-                            // STOP FIX: the user pressed Stop before this call
-                            // started (for example during an earlier call of
-                            // the same round). Do not run it. The tool result
-                            // is still added below, so the conversation stays
-                            // well-formed.
-                            text = "The user pressed Stop. Do not search any more."
-                        } else {
-                            // STEP 7: a deep tool frees Gemma and loads it again.
-                            val outcome = runToolOnWorker(b, runner, call.argumentsJson, budget)
-                            text = outcome.text
-                            if (outcome.reloadError != null) swapFailure = outcome.reloadError
-                        }
-                        // If Gemma could not be loaded again, there is no one
-                        // to give the result to.
-                        if (swapFailure == null) {
-                            b.addToolResult(call.id, call.name, text.toByteArray(Charsets.UTF_8))
+                            b.generate(ByteArray(0), maxNewTokens, thinking, listener)
                         }
                     }
 
-                    onMain { searchingMemory = false }
-
-                    if (swapFailure != null) break
-
-                    // STOP FIX: the user pressed Stop while the tool ran. Do NOT
-                    // call generate() again: the C++ generate() clears its stop
-                    // flag when it starts, so Gemma would read the whole prompt
-                    // again and write a full answer anyway. End the answer as
-                    // "stopped" instead.
-                    if (stopRequested) {
-                        stats = "STOPPED while searching memories"
-                        break
+                    val failure = swapFailure
+                    when {
+                        failure != null ->
+                            Result("", "", null, null, false, failure)
+                        stats.startsWith("ERROR") ->
+                            Result("", "", null, null, false, stats.removePrefix("ERROR:").trim())
+                        stats.startsWith("STOPPED") || stopRequested ->
+                            Result("", "", null, null, true, null)
+                        gaveUp ->
+                            Result(
+                                "", "", null, null, false,
+                                "Gemma kept searching your memories without giving an answer. Try asking again."
+                            )
+                        usingLiteRt -> {
+                            val m = Regex("~(\\d+) tokens ([0-9.]+) t/s").find(stats)
+                            Result(
+                                answer = LiteRtEngine.lastContent.trim(),
+                                thinking = LiteRtEngine.lastReasoning.trim(),
+                                tokenCount = m?.groupValues?.get(1)?.toIntOrNull(),
+                                tokensPerSecond = m?.groupValues?.get(2)?.toFloatOrNull(),
+                                stopped = stopRequested,
+                                error = null
+                            )
+                        }
+                        else -> {
+                            val m = Regex("answer (\\d+) tokens ([0-9.]+) t/s").find(stats)
+                            Result(
+                                answer = b.lastAnswer().trim(),
+                                thinking = b.lastThinking().trim(),
+                                tokenCount = m?.groupValues?.get(1)?.toIntOrNull(),
+                                tokensPerSecond = m?.groupValues?.get(2)?.toFloatOrNull(),
+                                stopped = stopRequested,
+                                error = null
+                            )
+                        }
                     }
-
-                    // An EMPTY text: nothing new is added, Gemma reads the tool
-                    // result and continues. (After a deep search Gemma reads
-                    // the whole conversation again: its KV cache was lost.)
-                    stats = b.generate(ByteArray(0), maxNewTokens, thinking, listener)
+                } catch (t: Throwable) {
+                    Result("", "", null, null, false, "Generation failed: " + (t.message ?: t.javaClass.simpleName))
                 }
 
-                val failure = swapFailure
-                when {
-                    failure != null ->
-                        Result("", "", null, null, false, failure)
-                    stats.startsWith("ERROR") ->
-                        Result("", "", null, null, false, stats.removePrefix("ERROR:").trim())
-                    stats.startsWith("STOPPED") ->
-                        Result("", "", null, null, true, null)
-                    gaveUp ->
-                        Result(
-                            "", "", null, null, false,
-                            "Gemma kept searching your memories without giving an answer. Try asking again."
-                        )
-                    else -> {
-                        // stats looks like:
-                        // "prompt 20 new tokens (0 reused) 15.2 t/s | answer 85 tokens 7.4 t/s"
-                        val m = Regex("answer (\\d+) tokens ([0-9.]+) t/s").find(stats)
-                        Result(
-                            answer = b.lastAnswer().trim(),
-                            thinking = b.lastThinking().trim(),
-                            tokenCount = m?.groupValues?.get(1)?.toIntOrNull(),
-                            tokensPerSecond = m?.groupValues?.get(2)?.toFloatOrNull(),
-                            stopped = stopRequested,
-                            error = null
-                        )
-                    }
+                try {
+                    if (usingLiteRt) LiteRtEngine.clearTools() else b.clearTools()
+                } catch (_: Throwable) {
                 }
-            } catch (t: Throwable) {
-                Result("", "", null, null, false, "Generation failed: " + (t.message ?: t.javaClass.simpleName))
-            }
 
-            // STEP 6: take the tools away again, so the other jobs never see them.
-            // (Harmless if Gemma is not loaded.)
-            try {
-                b.clearTools()
-            } catch (t: Throwable) {
-                // nothing to do
-            }
-
-            // STEP 7: if Gemma could not be loaded again, the engine is in
-            // ERROR (tapping the chip loads it again); otherwise READY.
-            val failureText = swapFailure
-            if (failureText != null) setState(State.ERROR, failureText) else setState(State.READY)
-            onMain { onDone(result) }
+                val failureText = swapFailure
+                if (failureText != null) setState(State.ERROR, failureText) else setState(State.READY)
+                onMain { onDone(result) }
             }
         }
     }
@@ -1181,27 +859,6 @@ object EngineManager {
     // -----------------------------------------------------------------
     // PHASE 3: generateTitle: the hidden "give this chat a name" request
     // -----------------------------------------------------------------
-    /**
-     * Call this AFTER the first answer of a chat is finished.
-     *   firstUserText = the user's first message
-     *   firstAnswer   = Gemma's first answer (visible text only)
-     *   systemPrompt  = the system prompt in use
-     *
-     * What happens:
-     *   - The state becomes NAMING (the input bar can lock itself).
-     *   - Gemma gets a special title question: thinking OFF, max 16 tokens.
-     *     Nothing is shown on screen; the listener only watches for "stop".
-     *   - PARAMS: it uses JOB_SAMPLING (steady, no stop text), then the
-     *     user's sampling is put back.
-     *   - When done, the engine's conversation is RESTORED to exactly
-     *     [system prompt, first message, first answer]. So the title
-     *     question never becomes part of the real chat.
-     *   - onDone (main thread) gets the cleaned title, or null when it was
-     *     cancelled, failed or came out empty. The caller keeps a fallback
-     *     title in that case.
-     *
-     * To cancel the naming: call cancelNaming() (or stop()).
-     */
     fun generateTitle(
         systemPrompt: String,
         firstUserText: String,
@@ -1218,54 +875,57 @@ object EngineManager {
 
         worker.execute {
             val b = bridge
+            val usingLiteRt = isLiteRt
             var title: String? = null
 
-            if (b != null) {
+            if (usingLiteRt || b != null) {
                 try {
-                    // PARAMS: steady sampling for this hidden job.
                     try {
-                        applySamplingOn(b, JOB_SAMPLING)
-                    } catch (t: Throwable) {
-                        // nothing to do
+                        if (usingLiteRt) applySamplingOnLiteRt(JOB_SAMPLING) else applySamplingOn(b!!, JOB_SAMPLING)
+                    } catch (_: Throwable) {
                     }
 
-                    // The listener IGNORES the text. It only answers
-                    // "keep going" (true) or "stop" (false).
                     val listener = object : ChatListener {
                         override fun onDelta(kind: Int, bytes: ByteArray): Boolean = !stopRequested
                     }
-                    val stats = b.generate(
-                        TITLE_PROMPT.toByteArray(Charsets.UTF_8),
-                        TITLE_MAX_TOKENS,
-                        false,                       // thinking OFF
-                        listener
-                    )
-                    if (!stats.startsWith("ERROR") && !stats.startsWith("STOPPED") && !stopRequested) {
-                        title = cleanTitle(b.lastAnswer())
+                    val stats = if (usingLiteRt) {
+                        LiteRtEngine.generate(TITLE_PROMPT, TITLE_MAX_TOKENS, false, listener)
+                    } else {
+                        b!!.generate(
+                            TITLE_PROMPT.toByteArray(Charsets.UTF_8),
+                            TITLE_MAX_TOKENS,
+                            false,
+                            listener
+                        )
                     }
-                } catch (t: Throwable) {
-                    // Naming is optional: on any problem we just have no title.
+                    if (!stats.startsWith("ERROR") && !stats.startsWith("STOPPED") && !stopRequested) {
+                        val raw = if (usingLiteRt) LiteRtEngine.lastContent else b!!.lastAnswer()
+                        title = cleanTitle(raw)
+                    }
+                } catch (_: Throwable) {
                     title = null
                 }
 
-                // PARAMS: the user's sampling comes back (also after an error or a cancel).
                 try {
-                    applySamplingOn(b, currentSampling)
-                } catch (t: Throwable) {
-                    // nothing to do
+                    if (usingLiteRt) applySamplingOnLiteRt(currentSampling) else applySamplingOn(b!!, currentSampling)
+                } catch (_: Throwable) {
                 }
 
-                // RESTORE the real conversation (also after cancel or error).
-                // After the FIRST answer the chat has only this one exchange,
-                // so putting it back is quick.
                 try {
-                    b.resetChat(systemPrompt.toByteArray(Charsets.UTF_8))
-                    b.appendMessage("user", firstUserText.toByteArray(Charsets.UTF_8))
-                    if (firstAnswer.isNotEmpty()) {
-                        b.appendMessage("assistant", firstAnswer.toByteArray(Charsets.UTF_8))
+                    if (usingLiteRt) {
+                        LiteRtEngine.resetChat(systemPrompt)
+                        LiteRtEngine.appendMessage("user", firstUserText)
+                        if (firstAnswer.isNotEmpty()) {
+                            LiteRtEngine.appendMessage("assistant", firstAnswer)
+                        }
+                    } else {
+                        b!!.resetChat(systemPrompt.toByteArray(Charsets.UTF_8))
+                        b.appendMessage("user", firstUserText.toByteArray(Charsets.UTF_8))
+                        if (firstAnswer.isNotEmpty()) {
+                            b.appendMessage("assistant", firstAnswer.toByteArray(Charsets.UTF_8))
+                        }
                     }
-                } catch (t: Throwable) {
-                    // The next generate() reports real problems.
+                } catch (_: Throwable) {
                 }
             }
 
@@ -1274,46 +934,23 @@ object EngineManager {
         }
     }
 
-    /** PHASE 3: cancels a running title request (same as stop). Safe any time. */
     fun cancelNaming() {
         stop()
     }
 
-    // Turns Gemma's raw title text into a clean one-line title.
-    // Returns null if nothing usable is left.
     private fun cleanTitle(raw: String): String? {
-        // First non-empty line only.
         var t = raw.lineSequence().firstOrNull { it.isNotBlank() }?.trim() ?: return null
-        // Remove quotes, markdown stars and hashes around it.
         t = t.trim('"', '\'', '`', '*', '#', ' ', '\u201C', '\u201D')
-        // Remove a leading "Title:".
         if (t.startsWith("title:", ignoreCase = true)) t = t.substring(6).trim()
         t = t.trim('"', '\'', '`', '*', ' ', '\u201C', '\u201D')
-        // No full stop at the end.
         t = t.trimEnd('.', '!', ' ')
         if (t.length > TITLE_MAX_CHARS) t = t.take(TITLE_MAX_CHARS).trimEnd()
         return if (t.isEmpty()) null else t
     }
 
     // -----------------------------------------------------------------
-    // PHASE 4: memory extraction (find the PERSONAL messages of a chat)
+    // PHASE 4: memory extraction
     // -----------------------------------------------------------------
-    // The job has THREE parts, called one after another by MemoryExtractor:
-    //   startMemorizing()      once, at the start  (READY -> MEMORIZING)
-    //   classifyBatch(...)     once per batch of up to 5 user messages
-    //   finishMemorizing(...)  once, at the end    (MEMORIZING -> READY)
-    // STEP 7: between the last batch and finishMemorizing(), embedTexts()
-    // may run (making the search vectors of the new memories).
-    // The state stays MEMORIZING the whole time, so the rest of the app
-    // sees the engine as busy (no sending, opening or deleting meanwhile).
-    // The caller MUST always call finishMemorizing(), also after an error
-    // or a cancel, otherwise the engine stays "busy".
-
-    /**
-     * Starts the memory job. Call it on the main thread.
-     * Returns null when it started, or a plain-words problem text (for
-     * example "No model is loaded...") when it could not start.
-     */
     fun startMemorizing(): String? {
         return when (state) {
             State.READY -> {
@@ -1328,27 +965,6 @@ object EngineManager {
         }
     }
 
-    /**
-     * Gemma reads ONE batch and says which messages are personal, and which
-     * tags describe each one.
-     *   batchMessage  the numbered list from MemoryPrompts.buildBatchMessage()
-     *   batchSize     how many messages the list has (valid numbers 1..batchSize)
-     *   thinking      the "memory thinking" switch of the Settings screen
-     *   prompt        STEP 7: the extraction system prompt to use (the one the
-     *                 user may have edited in Settings). Default: the built-in
-     *                 prompt of MemoryPrompts.
-     * onDone runs on the main thread with a BatchResult (see its notes).
-     *
-     * Every attempt first starts a CLEAN conversation with the extraction
-     * system prompt, so Gemma never sees the user's chat or an earlier
-     * batch. (The price: the system prompt is read again for every batch.)
-     * Nothing Gemma writes is shown or saved; only the numbers and the tags
-     * in its reply are used.
-     *
-     * PARAMS: the batch uses JOB_SAMPLING (the old steady numbers, no stop
-     * text), because the reply must be exact JSON. The user's sampling comes
-     * back when the batch is done, also after an error or a cancel.
-     */
     fun classifyBatch(
         batchMessage: String,
         batchSize: Int,
@@ -1363,16 +979,15 @@ object EngineManager {
 
         worker.execute {
             val b = bridge
-            if (b == null) {
+            val usingLiteRt = isLiteRt
+            if (!usingLiteRt && b == null) {
                 onMain { onDone(BatchResult(null, false, "The engine is not started.")) }
                 return@execute
             }
 
-            // PARAMS: steady sampling for this job.
             try {
-                applySamplingOn(b, JOB_SAMPLING)
-            } catch (t: Throwable) {
-                // nothing to do
+                if (usingLiteRt) applySamplingOnLiteRt(JOB_SAMPLING) else applySamplingOn(b!!, JOB_SAMPLING)
+            } catch (_: Throwable) {
             }
 
             val result: BatchResult = try {
@@ -1381,39 +996,48 @@ object EngineManager {
                 var cancelled = false
                 var attempt = 0
 
-                // Try again only when the reply was not understood.
                 while (attempt < MEMORY_ATTEMPTS && items == null && error == null && !cancelled) {
                     attempt++
 
-                    // The user may have pressed Cancel between two batches.
                     if (stopRequested) {
                         cancelled = true
                         break
                     }
 
-                    // Clean conversation with the extraction prompt.
-                    b.resetChat(prompt.toByteArray(Charsets.UTF_8))
+                    if (usingLiteRt) {
+                        LiteRtEngine.resetChat(prompt)
+                    } else {
+                        b!!.resetChat(prompt.toByteArray(Charsets.UTF_8))
+                    }
 
-                    // The listener IGNORES the text. It only answers
-                    // "keep going" (true) or "stop" (false).
                     val listener = object : ChatListener {
                         override fun onDelta(kind: Int, bytes: ByteArray): Boolean = !stopRequested
                     }
-                    val stats = b.generate(
-                        batchMessage.toByteArray(Charsets.UTF_8),
-                        MemoryPrompts.maxNewTokens(thinking),
-                        thinking,
-                        listener
-                    )
+                    val stats = if (usingLiteRt) {
+                        LiteRtEngine.generate(
+                            batchMessage,
+                            MemoryPrompts.maxNewTokens(thinking),
+                            thinking,
+                            listener
+                        )
+                    } else {
+                        b!!.generate(
+                            batchMessage.toByteArray(Charsets.UTF_8),
+                            MemoryPrompts.maxNewTokens(thinking),
+                            thinking,
+                            listener
+                        )
+                    }
 
                     when {
                         stopRequested || stats.startsWith("STOPPED") ->
                             cancelled = true
                         stats.startsWith("ERROR") ->
                             error = stats.removePrefix("ERROR:").trim()
-                        else ->
-                            // lastAnswer() = the FINAL answer only (no thinking text).
-                            items = MemoryPrompts.parsePersonalItems(b.lastAnswer(), batchSize)
+                        else -> {
+                            val raw = if (usingLiteRt) LiteRtEngine.lastContent else b!!.lastAnswer()
+                            items = MemoryPrompts.parsePersonalItems(raw, batchSize)
+                        }
                     }
                 }
                 BatchResult(items, cancelled, error)
@@ -1421,34 +1045,15 @@ object EngineManager {
                 BatchResult(null, false, "Reading the messages failed: " + (t.message ?: t.javaClass.simpleName))
             }
 
-            // PARAMS: the user's sampling comes back.
             try {
-                applySamplingOn(b, currentSampling)
-            } catch (t: Throwable) {
-                // nothing to do
+                if (usingLiteRt) applySamplingOnLiteRt(currentSampling) else applySamplingOn(b!!, currentSampling)
+            } catch (_: Throwable) {
             }
 
             onMain { onDone(result) }
         }
     }
 
-    /**
-     * STEP 7: makes the search vectors of [texts] with the embedder model.
-     * Call it while the state is MEMORIZING (after the batches, before
-     * finishMemorizing). What it does, on the worker thread:
-     *   1) frees Gemma and loads the embedder ([embedderPath]),
-     *   2) embeds the texts one by one (the user can cancel between two),
-     *   3) frees the embedder and loads Gemma AGAIN.
-     *   embedderPath  the bge-m3 GGUF file (from Settings)
-     *   texts         what to embed, one text per memory
-     *   onProgress    called on the main thread after each text with how many
-     *                 are done so far
-     *   onDone        called on the main thread with an EmbedResult. The
-     *                 vectors come back only when ALL texts were embedded.
-     *
-     * If Gemma cannot be loaded again, the engine state becomes ERROR and
-     * the result has an error text.
-     */
     fun embedTexts(
         embedderPath: String,
         texts: List<String>,
@@ -1471,7 +1076,7 @@ object EngineManager {
                 return@execute
             }
 
-            val swap = SearchSwap(b, loadedThreads) { reloadMainOnWorker(b) }
+            val swap = SearchSwap(b, loadedThreads, isLiteRt) { reloadMainOnWorker(b) }
             val vectors = ArrayList<FloatArray>()
             var error: String? = null
             var cancelled = false
@@ -1497,7 +1102,6 @@ object EngineManager {
                 error = "Making the search vectors failed: " + (t.message ?: t.javaClass.simpleName)
             }
 
-            // ALWAYS: free the embedder and load Gemma again.
             val reloadError = swap.close()
             if (reloadError != null) {
                 setState(State.ERROR, reloadError)
@@ -1510,18 +1114,6 @@ object EngineManager {
         }
     }
 
-    /**
-     * Ends the memory job. ALWAYS call it (after success, error or cancel).
-     * It puts the chat that should be open back into Gemma's head and sets
-     * the state back to READY.
-     *   systemPrompt  the user's normal system prompt
-     *   history       the messages of the chat that stays open (oldest
-     *                 first, same list as for openChat). Give an EMPTY
-     *                 list when the chat is going away (it was deleted):
-     *                 Gemma then starts a fresh chat.
-     *   thinking      the normal thinking setting (reply reserve, as in openChat)
-     * onDone runs on the main thread.
-     */
     fun finishMemorizing(
         systemPrompt: String,
         history: List<HistoryItem>,
@@ -1535,16 +1127,14 @@ object EngineManager {
         worker.execute {
             val b = bridge
             try {
-                if (b != null) replayOnWorker(b, systemPrompt, history, thinking)
-            } catch (t: Throwable) {
-                // The next generate() reports real problems.
+                if (isLiteRt || b != null) replayOnWorker(b, systemPrompt, history, thinking)
+            } catch (_: Throwable) {
             }
             setState(State.READY)
             onMain { onDone() }
         }
     }
 
-    /** PHASE 4: cancels the running batch (same as stop). Safe any time. */
     fun cancelMemorizing() {
         stop()
     }
@@ -1552,34 +1142,41 @@ object EngineManager {
     // -----------------------------------------------------------------
     // 4) stop / newChat / unload
     // -----------------------------------------------------------------
-
-    /** Asks the running generate() to finish. Safe to call any time. */
     fun stop() {
         stopRequested = true
-        bridge?.stop()   // native stop() only sets a flag, safe from any thread
+        if (isLiteRt) {
+            LiteRtEngine.stop()
+        } else {
+            bridge?.stop()
+        }
     }
 
-    /** Starts a fresh conversation inside the engine (the model stays loaded). */
     fun newChat(systemPrompt: String) {
         worker.execute {
             try {
-                bridge?.resetChat(systemPrompt.toByteArray(Charsets.UTF_8))
-            } catch (t: Throwable) {
-                // Nothing to do: the next generate() reports real problems.
+                if (isLiteRt) {
+                    LiteRtEngine.resetChat(systemPrompt)
+                } else {
+                    bridge?.resetChat(systemPrompt.toByteArray(Charsets.UTF_8))
+                }
+            } catch (_: Throwable) {
             }
         }
     }
 
-    /** Frees the model from RAM. */
     fun unload() {
         worker.execute {
             try {
                 bridge?.unload()
-            } catch (t: Throwable) {
-                // ignore
+            } catch (_: Throwable) {
+            }
+            try {
+                LiteRtEngine.unload()
+            } catch (_: Throwable) {
             }
             loadedContext = 0
-            onMain { modelInfo = emptyMap() }       // PARAMS: no model, no facts
+            loadedPath = ""
+            onMain { modelInfo = emptyMap() }
             setState(State.NOT_LOADED)
         }
     }

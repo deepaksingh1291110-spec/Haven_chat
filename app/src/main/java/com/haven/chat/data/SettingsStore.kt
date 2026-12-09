@@ -95,6 +95,7 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.haven.chat.engine.LiteRtBackendMode
 import com.haven.chat.ui.settings.AppSettings
 import com.haven.chat.ui.settings.MAX_MEMORY_PROMPT_CHARS
 import com.haven.chat.ui.settings.MAX_MIN_P
@@ -154,6 +155,7 @@ class SettingsStore(context: Context) {
         val REPEAT_PENALTY = floatPreferencesKey("repeat_penalty")       // PARAMS
         val SEED = intPreferencesKey("seed")                             // PARAMS
         val REASONING_EFFORT = stringPreferencesKey("reasoning_effort")  // LEVELS
+        val LITERT_BACKEND = stringPreferencesKey("litert_backend")      // LiteRT-LM
     }
 
     /**
@@ -216,7 +218,8 @@ class SettingsStore(context: Context) {
             reasoningEffort = (p[Keys.REASONING_EFFORT] ?: d.reasoningEffort)
                 .filter { it.isLetter() }
                 .lowercase()
-                .take(16)
+                .take(16),
+            liteRtBackend = LiteRtBackendMode.fromId(p[Keys.LITERT_BACKEND] ?: d.liteRtBackend).id
         )
     }
 
@@ -249,6 +252,7 @@ class SettingsStore(context: Context) {
             p[Keys.REPEAT_PENALTY] = s.repeatPenalty        // PARAMS
             p[Keys.SEED] = s.seed                           // PARAMS
             p[Keys.REASONING_EFFORT] = s.reasoningEffort    // LEVELS
+            p[Keys.LITERT_BACKEND] = s.liteRtBackend        // LiteRT-LM
         }
     }
 }

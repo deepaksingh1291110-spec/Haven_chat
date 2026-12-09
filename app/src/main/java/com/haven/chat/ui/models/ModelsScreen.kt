@@ -151,7 +151,7 @@ fun ModelsScreen(
                 item {
                     Text(
                         text = "No models yet.\n\n" +
-                                "Tap \"Add model\" and pick a .gguf file, for example your " +
+                                "Tap \"Add model\" and pick a .gguf or .litertlm file, for example your " +
                                 "Gemma model. Haven Chat copies it into its own private " +
                                 "space and loads it.",
                         style = MaterialTheme.typography.bodyMedium,
@@ -368,7 +368,8 @@ private fun ModelCard(
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = ModelStore.formatSize(model.sizeBytes),
+                text = (if (model.isLiteRt) "LiteRT-LM" else "GGUF") +
+                        " \u00B7 " + ModelStore.formatSize(model.sizeBytes),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -410,20 +411,24 @@ private fun ModelCard(
                         onUseMain()
                     }
                 )
-                DropdownMenuItem(
-                    text = { Text(if (isEmbedder) "Remove embedder role" else "Use as embedder (search)") },
-                    onClick = {
-                        menuOpen = false
-                        onToggleEmbedder()
-                    }
-                )
-                DropdownMenuItem(
-                    text = { Text(if (isReranker) "Remove reranker role" else "Use as reranker (search)") },
-                    onClick = {
-                        menuOpen = false
-                        onToggleReranker()
-                    }
-                )
+                if (!model.isLiteRt || isEmbedder) {
+                    DropdownMenuItem(
+                        text = { Text(if (isEmbedder) "Remove embedder role" else "Use as embedder (search)") },
+                        onClick = {
+                            menuOpen = false
+                            onToggleEmbedder()
+                        }
+                    )
+                }
+                if (!model.isLiteRt || isReranker) {
+                    DropdownMenuItem(
+                        text = { Text(if (isReranker) "Remove reranker role" else "Use as reranker (search)") },
+                        onClick = {
+                            menuOpen = false
+                            onToggleReranker()
+                        }
+                    )
+                }
                 DropdownMenuItem(
                     text = { Text("Rename") },
                     leadingIcon = { Icon(Icons.Outlined.Edit, contentDescription = null) },

@@ -129,6 +129,7 @@ android {
     packaging {
         jniLibs {
             useLegacyPackaging = true
+            pickFirsts += "**/libc++_shared.so"
         }
     }
 
@@ -226,6 +227,9 @@ dependencies {
     // DATASTORE = saves the settings (threads, context, system prompt...)
     // on the phone, so they are still there after the app is closed.
     implementation("androidx.datastore:datastore-preferences:1.1.1")
+
+    // LiteRT-LM = on-device .litertlm inference engine (CPU & GPU).
+    implementation("com.google.ai.edge.litertlm:litertlm-android:0.18.0")
 
     // ---------------- END PHASE 3 ----------------
 
