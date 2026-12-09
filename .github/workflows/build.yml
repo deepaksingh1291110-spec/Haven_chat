@@ -36,7 +36,7 @@ on:
 env:
   # The llama.cpp release this app is built with. To upgrade llama.cpp
   # later, change only this tag. (Same tag as the old, tested v1 app.)
-  LLAMA_TAG: b11871
+  LLAMA_TAG: v1.1.1
 
 jobs:
   build:

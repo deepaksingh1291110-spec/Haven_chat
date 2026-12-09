@@ -767,20 +767,42 @@ static void init_main_state() {
 // Returns 0 = ok, 1 = stopped by the user, 2 = error.
 static int decode_chunked(const std::vector<llama_token> & tokens, size_t from) {
     const size_t n_batch = std::max<size_t>(1, llama_n_batch(g_ctx));
+    llama_batch_ext * batch = llama_batch_ext_init(g_ctx);
+    if (!batch) {
+        LOGE("llama_batch_ext_init failed");
+        reset_kv();
+        return 2;
+    }
     size_t i = from;
     while (i < tokens.size()) {
-        if (g_stop) { return 1; }
+        if (g_stop) {
+            llama_batch_ext_free(batch);
+            return 1;
+        }
         const size_t n = std::min(n_batch, tokens.size() - i);
-        std::vector<llama_token> chunk(tokens.begin() + i, tokens.begin() + i + n);
-        llama_batch batch = llama_batch_get_one(chunk.data(), (int32_t) n);
-        if (llama_decode(g_ctx, batch) != 0) {
+        llama_batch_ext_clear(batch);
+        for (size_t j = 0; j < n; j++) {
+            const int32_t idx = llama_batch_ext_add_token(batch, 0, tokens[i + j]);
+            const llama_pos pos = (llama_pos) (i + j);
+            if (idx < 0 ||
+                !llama_batch_ext_set_pos(batch, idx, &pos) ||
+                !llama_batch_ext_set_output_logits(batch, idx, (i + j + 1 == tokens.size()))) {
+                LOGE("batch_ext add failed at token %zu", i + j);
+                llama_batch_ext_free(batch);
+                reset_kv();
+                return 2;
+            }
+        }
+        if (llama_process(g_ctx, LLAMA_PROCESS_TYPE_DECODE, batch) != 0) {
             LOGE("decode failed at token %zu", i);
+            llama_batch_ext_free(batch);
             reset_kv();
             return 2;
         }
-        g_cached.insert(g_cached.end(), chunk.begin(), chunk.end());
+        g_cached.insert(g_cached.end(), tokens.begin() + i, tokens.begin() + i + n);
         i += n;
     }
+    llama_batch_ext_free(batch);
     return 0;
 }
 
@@ -835,15 +857,17 @@ static void warm_up(llama_model * model, llama_context * ctx) {
     if (tok == LLAMA_TOKEN_NULL) { tok = llama_vocab_eos(vocab); }
     if (tok == LLAMA_TOKEN_NULL) { tok = 0; }
 
-    llama_batch batch = llama_batch_init(1, 0, 1);
-    batch.token[0]     = tok;
-    batch.pos[0]       = 0;
-    batch.n_seq_id[0]  = 1;
-    batch.seq_id[0][0] = 0;
-    batch.logits[0]    = true;
-    batch.n_tokens     = 1;
-    llama_decode(ctx, batch);
-    llama_batch_free(batch);
+    llama_batch_ext * batch = llama_batch_ext_init(ctx);
+    if (batch) {
+        const int32_t idx = llama_batch_ext_add_token(batch, 0, tok);
+        const llama_pos pos = 0;
+        if (idx >= 0 &&
+            llama_batch_ext_set_pos(batch, idx, &pos) &&
+            llama_batch_ext_set_output_logits(batch, idx, true)) {
+            llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch);
+        }
+        llama_batch_ext_free(batch);
+    }
 
     llama_memory_t mem = llama_get_memory(ctx);
     if (mem) { llama_memory_clear(mem, true); }
@@ -927,18 +951,25 @@ static const float * aux_run(const std::vector<llama_token> & tokens) {
     llama_memory_t mem = llama_get_memory(g_aux_ctx);
     if (mem) { llama_memory_clear(mem, true); }
 
-    const int32_t n = (int32_t) tokens.size();
-    llama_batch batch = llama_batch_init(n, 0, 1);
-    for (int32_t i = 0; i < n; i++) {
-        batch.token[i]     = tokens[i];
-        batch.pos[i]       = i;
-        batch.n_seq_id[i]  = 1;
-        batch.seq_id[i][0] = 0;
-        batch.logits[i]    = true;
+    llama_batch_ext * batch = llama_batch_ext_init(g_aux_ctx);
+    if (!batch) {
+        LOGE("search model llama_batch_ext_init failed");
+        return nullptr;
     }
-    batch.n_tokens = n;
-    const int rc = llama_decode(g_aux_ctx, batch);
-    llama_batch_free(batch);
+    const int32_t n = (int32_t) tokens.size();
+    for (int32_t i = 0; i < n; i++) {
+        const int32_t idx = llama_batch_ext_add_token(batch, 0, tokens[i]);
+        const llama_pos pos = (llama_pos) i;
+        if (idx < 0 ||
+            !llama_batch_ext_set_pos(batch, idx, &pos) ||
+            !llama_batch_ext_set_output_logits(batch, idx, true)) {
+            LOGE("search model batch_ext add failed at %d", (int) i);
+            llama_batch_ext_free(batch);
+            return nullptr;
+        }
+    }
+    const int rc = llama_process(g_aux_ctx, LLAMA_PROCESS_TYPE_DECODE, batch);
+    llama_batch_ext_free(batch);
     if (rc != 0) {
         LOGE("search model decode failed: %d (%d tokens)", rc, (int) n);
         return nullptr;
@@ -1468,6 +1499,12 @@ Java_com_haven_chat_LlamaBridge_generate(JNIEnv * env, jobject, jbyteArray jtext
     bool listener_stop = false;
     const auto t_gen = std::chrono::steady_clock::now();
 
+    llama_batch_ext * gen_batch = llama_batch_ext_init(g_ctx);
+    if (!gen_batch) {
+        g_msgs.resize(msgs_before);
+        return env->NewStringUTF("ERROR: failed to allocate generation batch");
+    }
+
     while (n_gen < budget && !g_stop && !listener_stop) {
         const llama_token id = llama_sampler_sample(g_smpl, g_ctx, -1);
         if (llama_vocab_is_eog(vocab, id)) { break; }
@@ -1476,9 +1513,13 @@ Java_com_haven_chat_LlamaBridge_generate(JNIEnv * env, jobject, jbyteArray jtext
         raw += piece;
         chunk.append(piece, id);
 
-        llama_token tok = id;
-        llama_batch batch = llama_batch_get_one(&tok, 1);
-        if (llama_decode(g_ctx, batch) != 0) {
+        llama_batch_ext_clear(gen_batch);
+        const int32_t idx = llama_batch_ext_add_token(gen_batch, 0, id);
+        const llama_pos pos = (llama_pos) g_cached.size();
+        if (idx < 0 ||
+            !llama_batch_ext_set_pos(gen_batch, idx, &pos) ||
+            !llama_batch_ext_set_output_logits(gen_batch, idx, true) ||
+            llama_process(g_ctx, LLAMA_PROCESS_TYPE_DECODE, gen_batch) != 0) {
             LOGE("decode failed while generating");
             reset_kv();
             failed = true;
@@ -1512,6 +1553,7 @@ Java_com_haven_chat_LlamaBridge_generate(JNIEnv * env, jobject, jbyteArray jtext
             listener_stop = true;
         }
     }
+    llama_batch_ext_free(gen_batch);
     const double gen_s = seconds_since(t_gen);
     const bool stopped = g_stop.load();
 

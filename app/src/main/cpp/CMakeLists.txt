@@ -12,8 +12,11 @@ if(NOT ANDROID_ABI STREQUAL "arm64-v8a")
     message(FATAL_ERROR "Haven Chat builds for arm64-v8a only (got: '${ANDROID_ABI}')")
 endif()
 set(GGML_SYSTEM_ARCH "ARM")
+set(GGML_NATIVE OFF)
 set(GGML_CPU_KLEIDIAI ON)
 set(GGML_OPENMP ON)
+set(GGML_LLAMAFILE OFF)
+set(LLAMA_OPENSSL OFF)
 
 # llama.cpp is NOT stored in this repo. The GitHub Actions workflow clones a
 # pinned release into third_party/llama.cpp before the build starts.
