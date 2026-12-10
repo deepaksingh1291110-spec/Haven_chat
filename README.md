@@ -1,23 +1,46 @@
-# Haven Chat
+Haven Chat
 
-A private, 100% offline AI chat app for Android (`arm64-v8a`, Android 8.0+). All inference, chat history, and long-term memory run locally on your device—no cloud servers or storage permissions required.
+Your AI, Your Device, Your Control.
 
-## Features
+Haven Chat is an open-source Android application that lets you run AI models locally on your phone.
 
-- **Dual On-Device Engines**:
-  - **LiteRT-LM (`.litertlm`)**: GPU acceleration via OpenCL with automatic CPU fallback.
-  - **llama.cpp (`.gguf`)**: Optimized `arm64-v8a` CPU inference.
-- **Heavy Search (`deep_search_memory`)**:
-  - Semantic memory retrieval for questions where simple keyword matching falls short (e.g., *"what database did I pick?"* matching *"I decided to use Room instead of Firebase"*).
-  - **4-step on-device pipeline**: Unloads the chat model → embeds the query with **BGE-M3** (1024-dim vectors) to shortlist the top 50 candidates → scores them with a **reranker** model → returns the top 3 results and reloads the chat model.
-  - Supports **Stop** mid-search and falls back gracefully to vector-only ranking if no reranker is configured.
-- **Quick Memory Search (`search_memory`) & Auto-Memory**: Automatically extracts and stores key facts from conversations in a separate SQLite database (`memories.db`) with `secure_delete` enabled.
-- **Privacy Controls**: Dedicated Privacy screen to inspect, edit, or permanently delete saved memories.
-- **Chat Experience**: Jetpack Compose UI with streaming responses, thinking/reasoning view, Markdown and LaTeX math rendering, draft persistence, and scroll-up during streaming.
-- **Model & Engine Settings**: Import `.gguf` and `.litertlm` models via Android's file picker, and tune backend mode (`Auto`, `GPU`, `CPU`), context length, CPU threads, and system prompts.
+Features
 
-## Requirements
+- Local AI: Run AI models directly on your Android device.
+- Two AI Engines: Support for llama.cpp (GGUF models) and LiteRT-LM (".litertlm" models).
+- Thinking Display: View the model's thinking output.
+- Long-Term Memory: Save and retrieve useful information from conversations.
+- Privacy-focused: Keep conversations and models in local app storage.
+- Customisation: Configure prompts and model settings.
+- Formatted Responses: Markdown, code blocks, tables and mathematical expressions.
 
-- **Device**: `arm64-v8a` Android phone or tablet
-- **OS**: Android 8.0 (API 26) or higher
-- **Models**: Local `.litertlm` or `.gguf` chat model (plus optional embedding and reranker `.gguf` models for Heavy Search)
+Requirements
+
+- Android 8.0 or later.
+- ARM64-compatible Android device.
+- Compatible AI model files.
+
+Installation
+
+Download the latest APK from the "GitHub Releases" (https://github.com/deepaksingh1291110-spec/Haven_chat/releases) page and install it on your Android device.
+
+Technologies
+
+- Kotlin
+- Jetpack Compose
+- C++
+- llama.cpp
+- LiteRT-LM
+- Room Database
+
+License
+
+Haven's original source code is licensed under the MIT License.
+
+Third-party components retain their respective licenses. See their original license notices for details.
+
+About the Project
+
+Haven Chat is an independent open-source project developed with assistance from AI tools.
+
+Haven Chat — Your AI, Your Device, Your Control.
