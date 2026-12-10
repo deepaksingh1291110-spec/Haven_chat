@@ -44,3 +44,23 @@ About the Project
 Haven Chat is an independent open-source project developed with assistance from AI tools.
 
 Haven Chat — Your AI, Your Device, Your Control.
+
+## Screenshots
+
+### Chat
+![Haven Chat](screenshots/chat.jpg)
+
+### Model Selection
+![Models](screenshots/models.jpg)
+
+### Settings
+![Settings](screenshots/setting.jpg)
+
+### Side Menu
+![Side Menu](screenshots/side_menu.jpg)
+
+### Long-Term Memory
+![Memory](screenshots/memory.jpg)
+
+### Storage
+![Storage](screenshots/storage.jpg)
