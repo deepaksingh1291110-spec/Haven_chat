@@ -5,7 +5,7 @@
 //       the user asks there:
 //         - show the models, and which one has which ROLE,
 //         - ADD a model (copy a picked file in, with progress and Cancel),
-//         - choose the MAIN model (the chat model Gemma runs) and load it,
+//         - choose the MAIN model (the chat model Model runs) and load it,
 //         - choose the EMBEDDER and the RERANKER (the two search models of
 //           heavy search) or clear them,
 //         - RENAME a model,
@@ -336,6 +336,6 @@ class ModelsViewModel(application: Application) : AndroidViewModel(application) 
 
     companion object {
         private const val BUSY_TEXT =
-            "Gemma is busy (loading, answering or saving memories). Try again in a moment."
+            "Model is busy (loading, answering or saving memories). Try again in a moment."
     }
 }

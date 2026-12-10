@@ -7,8 +7,8 @@
 //                                      user tested (100% with thinking, 90%
 //                                      without). STEP 7 added a TAGS part.
 //         2) buildBatchMessage()       turns up to 5 user messages into the
-//                                      numbered list that Gemma reads.
-//         3) parsePersonalItems()      reads Gemma's reply in a FORGIVING
+//                                      numbered list that Model reads.
+//         3) parsePersonalItems()      reads Model's reply in a FORGIVING
 //                                      way and returns, for every personal
 //                                      message, its number AND its tags.
 //         4) the batch size and the token limits for this job.
@@ -21,19 +21,19 @@
 //   1) The engine conversation is reset and gets the extraction prompt as
 //      its system prompt (the user's CHAT prompt is NOT used, because the
 //      system prompt matters a lot for the result).
-//   2) The user message sent to Gemma is buildBatchMessage(...): only the
-//      USER's messages, numbered 1, 2, 3... Gemma's old answers are never
+//   2) The user message sent to Model is buildBatchMessage(...): only the
+//      USER's messages, numbered 1, 2, 3... Model's old answers are never
 //      sent.
-//   3) Gemma answers, for example
+//   3) Model answers, for example
 //        {"personal": [{"n": 2, "tags": ["brother", "rahul", "kotlin", "course"]}]}
 //      parsePersonalItems() reads it. Number 2 means "the 2nd message of
 //      THIS batch".
 //   4) The app maps the numbers back to the real saved messages and copies
 //      the question and the saved final answer word for word. The TAGS are
-//      the only thing taken from Gemma's reply; they are searched later.
+//      the only thing taken from Model's reply; they are searched later.
 //
 // STEP 7 CHANGES (marked "STEP 7"):
-//   - BATCH_SIZE is 5 (it was 15): fewer messages per batch gives Gemma
+//   - BATCH_SIZE is 5 (it was 15): fewer messages per batch gives Model
 //     room to write good tags for each one.
 //   - The prompt asks for 4 to 6 tags per personal message, and the reply
 //     format is now {"personal": [{"n": 2, "tags": [...]}]}.
@@ -46,7 +46,7 @@
 //     the reply MUST keep this shape, because the reader depends on it:
 //       {"personal": [{"n": <number>, "tags": ["...", "..."]}]}
 //
-// IMPORTANT: Gemma only DECIDES and TAGS. Nothing else Gemma writes is
+// IMPORTANT: Model only DECIDES and TAGS. Nothing else Model writes is
 //   ever saved as a memory. The question and the answer that are saved come
 //   from the database.
 // =====================================================================
@@ -58,7 +58,7 @@ object MemoryPrompts {
     // NUMBERS FOR THE JOB
     // -----------------------------------------------------------------
 
-    // STEP 7: how many user messages go to Gemma in ONE batch (it was 15).
+    // STEP 7: how many user messages go to Model in ONE batch (it was 15).
     // A long chat is processed in several batches; the marker is saved after
     // each batch, so a cancel or a crash loses at most one batch.
     const val BATCH_SIZE = 5
@@ -141,7 +141,7 @@ object MemoryPrompts {
         get() = DEFAULT_EXTRACTION_PROMPT
 
     // -----------------------------------------------------------------
-    // 2) THE BATCH MESSAGE (what Gemma reads as the "user" message)
+    // 2) THE BATCH MESSAGE (what Model reads as the "user" message)
     // -----------------------------------------------------------------
 
     /**
@@ -152,7 +152,7 @@ object MemoryPrompts {
      * The numbers start at 1 and match the order of [texts]. Each message is
      * put on ONE line (line breaks become spaces) so the numbering stays
      * clear, and a very long message is cut (see MAX_MESSAGE_CHARS_FOR_GEMMA).
-     * Only what Gemma reads is changed; the saved texts stay as they were.
+     * Only what Model reads is changed; the saved texts stay as they were.
      */
     fun buildBatchMessage(texts: List<String>): String {
         val out = StringBuilder()
@@ -173,10 +173,10 @@ object MemoryPrompts {
     // -----------------------------------------------------------------
 
     /**
-     * STEP 7 (NEW): one personal message found by Gemma.
+     * STEP 7 (NEW): one personal message found by Model.
      *   number  which message of the batch (1 = the first one)
-     *   tags    the tags Gemma wrote for it (lowercase, at most MAX_TAGS).
-     *           EMPTY when Gemma gave none (see the notes of
+     *   tags    the tags Model wrote for it (lowercase, at most MAX_TAGS).
+     *           EMPTY when Model gave none (see the notes of
      *           parsePersonalItems): the memory is then still saved, but it
      *           cannot be found by tag search.
      */
@@ -194,9 +194,9 @@ object MemoryPrompts {
     private val QUOTED = Regex("\"([^\"]*)\"")
 
     /**
-     * Reads Gemma's reply and returns the PERSONAL messages with their tags.
+     * Reads Model's reply and returns the PERSONAL messages with their tags.
      *
-     *   reply      Gemma's FINAL answer text (never the thinking text)
+     *   reply      Model's FINAL answer text (never the thinking text)
      *   batchSize  how many messages the batch had (valid numbers: 1..batchSize)
      *
      * Result:
@@ -219,7 +219,7 @@ object MemoryPrompts {
      * Inside the list every {"n": ..., "tags": [...]} item is picked out.
      * Numbers outside 1..batchSize and repeated numbers are dropped.
      *
-     * OLD FORMAT: if Gemma only writes numbers, like {"personal": [2, 4]},
+     * OLD FORMAT: if Model only writes numbers, like {"personal": [2, 4]},
      * they are accepted with EMPTY tags (the personal messages are still
      * found; only the tags are missing).
      */

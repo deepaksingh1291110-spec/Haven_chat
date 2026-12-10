@@ -152,7 +152,7 @@ fun ModelsScreen(
                     Text(
                         text = "No models yet.\n\n" +
                                 "Tap \"Add model\" and pick a .gguf or .litertlm file, for example your " +
-                                "Gemma model. Haven Chat copies it into its own private " +
+                                "model. Haven Chat copies it into its own private " +
                                 "space and loads it.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,

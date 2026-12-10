@@ -15,17 +15,17 @@
 //   2) if there is nothing to do, it stops here: no model is swapped, the
 //      user notices nothing.
 //   3) otherwise it makes the vectors with the embedder:
-//        Gemma is unloaded, the embedder (bge-m3) is loaded, every text is
-//        embedded, the embedder is unloaded and Gemma is loaded AGAIN.
+//        Model is unloaded, the embedder (bge-m3) is loaded, every text is
+//        embedded, the embedder is unloaded and Model is loaded AGAIN.
 //        (EngineManager.embedTexts does that swap.)
 //   4) saves the vectors (MemoryRepository.saveVectors).
 //
 // WHAT TEXT IS EMBEDDED for a memory: the user's question, then its tags:
 //        I decided to use Room instead of Firebase for my app.
 //        Tags: room, firebase, database, app, decision
-//   The ANSWER is not embedded: it is Gemma's text, can be long, and would
+//   The ANSWER is not embedded: it is Model's text, can be long, and would
 //   dilute the meaning of what the user said. (The answer is still shown to
-//   Gemma when a memory is found.) If tests show that including the answer
+//   Model when a memory is found.) If tests show that including the answer
 //   works better, only textToEmbed() has to change; vectors made with the
 //   old text can be rebuilt by deleting them.
 //
@@ -83,7 +83,7 @@ class MemoryIndexer(
 
     /**
      * Asks the running job to stop. Safe to call any time. The embedding in
-     * progress is interrupted and Gemma is loaded again; nothing of this run
+     * progress is interrupted and Model is loaded again; nothing of this run
      * is saved (the memories stay "without vector" and are done next time).
      */
     fun cancel() {
@@ -101,7 +101,7 @@ class MemoryIndexer(
      * What happens to the engine when the job ends (see finishMemorizing):
      *   systemPrompt    the user's normal system prompt
      *   chatThinking    the normal thinking setting
-     *   restoreHistory  gives the messages of the chat that must be in Gemma's
+     *   restoreHistory  gives the messages of the chat that must be in Model's
      *                   head afterwards, oldest first (called at the END, on
      *                   the main thread). EMPTY list = start a fresh chat.
      */
@@ -114,7 +114,7 @@ class MemoryIndexer(
     ): IndexResult {
         cancelRequested = false
 
-        // The file must exist, otherwise the swap would unload Gemma for nothing.
+        // The file must exist, otherwise the swap would unload Model for nothing.
         if (embedderPath.isBlank() || !File(embedderPath).exists()) {
             return IndexResult(0, false, "The embedder file was not found. Choose it in Settings.")
         }
@@ -153,7 +153,7 @@ class MemoryIndexer(
     ): IndexResult {
         val texts = batch.map { textToEmbed(it) }
 
-        // Gemma out, embedder in, embed everything, embedder out, Gemma in.
+        // Model out, embedder in, embed everything, embedder out, Model in.
         val result = embed(embedderPath, texts) { done -> onProgress(done, texts.size) }
 
         if (result.cancelled || cancelRequested) return IndexResult(0, true, null)

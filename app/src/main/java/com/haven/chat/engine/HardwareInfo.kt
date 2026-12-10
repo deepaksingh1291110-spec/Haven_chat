@@ -3,7 +3,7 @@
 // WHAT: Reads REAL facts about the phone's processor, for the
 //       "Hardware Status" card in the drawer:
 //           cpuName   the chip name,           e.g. "SM6475"
-//           features  the CPU instructions that make Gemma faster,
+//           features  the CPU instructions that make Model faster,
 //                     e.g. "NEON, DOTPROD, I8MM"
 //           cores     how many CPU cores the phone has, e.g. 8
 //       Before, the card showed fixed text ("NEON", "INT8").
@@ -14,7 +14,7 @@
 //   I8MM     even faster 8-bit matrix math on newer chips.
 //   BF16     a 16-bit number format some newer chips handle natively.
 //   SVE/SVE2 a newer, wider vector system (rare on phones so far).
-//   The more of these the phone has, the faster Gemma runs.
+//   The more of these the phone has, the faster Model runs.
 //
 // WHERE THE DATA COMES FROM:
 //   - the chip name:  Android's Build class (SOC_MODEL on Android 12+,
@@ -69,7 +69,7 @@ data class HardwareInfo(
             }
         }
 
-        // The CPU features that matter for Gemma, as readable text.
+        // The CPU features that matter for Model, as readable text.
         private fun readFeatures(): String {
             // 1) Find the "Features" line in /proc/cpuinfo (the first one is
             //    enough: all cores of one phone report the same list, or

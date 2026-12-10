@@ -27,13 +27,13 @@
 //
 // WHAT ONE MEMORY IS:
 //   - the user's personal QUESTION (or message), copied word for word,
-//   - Gemma's FINAL ANSWER to it, copied word for word. NEVER the thinking
-//     text. Gemma only DECIDES which questions are personal (and writes the
+//   - Model's FINAL ANSWER to it, copied word for word. NEVER the thinking
+//     text. Model only DECIDES which questions are personal (and writes the
 //     TAGS); the app copies the texts straight from the saved messages
 //     (nothing is rewritten).
 //   - the answer can be missing (null), for example when the answer was
 //     stopped before any text was written. Then only the question is kept.
-//   - STEP 7: 4 to 6 TAGS that Gemma wrote for the question. They are the
+//   - STEP 7: 4 to 6 TAGS that Model wrote for the question. They are the
 //     search keywords of the memory (light search matches them, and heavy
 //     search embeds them together with the question).
 //
@@ -42,7 +42,7 @@
 //
 // NO "UPDATE A CHANGED FACT" RULE HERE: if the user later says "I moved to
 //   Pune", the old memory ("I live in Delhi") is NOT found and replaced by
-//   the app, because that would need a second, harder Gemma job. Both
+//   the app, because that would need a second, harder Model job. Both
 //   memories stay, each with its date, so the newer one is clear. The user
 //   can edit or delete the old one on the "Privacy & local data" screen.
 //
@@ -95,7 +95,7 @@ data class MemoryEntity(
     // The user's personal question or message, word for word.
     val question: String,
 
-    // Gemma's FINAL answer (never the thinking text), word for word.
+    // Model's FINAL answer (never the thinking text), word for word.
     // null = there was no saved answer.
     val answer: String? = null,
 
@@ -113,9 +113,9 @@ data class MemoryEntity(
     val sourceChatId: Long? = null,
     val sourceMessageId: Long? = null,
 
-    // STEP 7: the tags Gemma wrote for this question, separated by commas,
+    // STEP 7: the tags Model wrote for this question, separated by commas,
     // for example "brother, rahul, kotlin, course, family, plan".
-    // Empty text = no tags (memories from before step 7, or Gemma gave none).
+    // Empty text = no tags (memories from before step 7, or Model gave none).
     // defaultValue "''" is what the migration's ALTER TABLE uses for the old
     // rows; it must be written here too, so Room finds the same table.
     // Use tagsToText() / tagsFromText() (bottom of this file) to convert.

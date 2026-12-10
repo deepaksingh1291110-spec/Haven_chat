@@ -246,7 +246,7 @@ fun ChatScreen(
     if (namingDialogVisible) {
         AlertDialog(
             onDismissRequest = onWaitNaming,
-            title = { Text("Gemma is naming this chat") },
+            title = { Text("Model is naming this chat") },
             text = {
                 Text(
                     "Your message is ready to send. Wait a few seconds for the " +
@@ -276,7 +276,7 @@ fun ChatScreen(
                             Text(
                                 if (job.indexing) {
                                     "Made ${job.checked} of ${job.total} search vectors.\n" +
-                                            "Gemma is loaded again at the end."
+                                            "Model is loaded again at the end."
                                 } else {
                                     "Checked ${job.checked} of ${job.total} of your messages.\n" +
                                             "${job.saved} saved so far."
@@ -289,10 +289,10 @@ fun ChatScreen(
                         } else {
                             Text(
                                 if (job.indexing) {
-                                    "Gemma is unloaded and the search model is loading. " +
+                                    "Model is unloaded and the search model is loading. " +
                                             "This can take a minute."
                                 } else {
-                                    "Gemma is reading your messages. " +
+                                    "Model is reading your messages. " +
                                             "The first step can take a minute."
                                 }
                             )

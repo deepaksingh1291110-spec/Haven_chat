@@ -5,7 +5,7 @@
  *
  *  WHAT
  *  ----
- *  Gemma writes math in LaTeX, for example
+ *  Model writes math in LaTeX, for example
  *        $\binom{m}{k} = \frac{m!}{k!(m-k)!}$   or   $\text{SO}_4^{2-}$
  *  This file turns such text into what people read:
  *        C(m, k) = m!/(k!(m − k)!)              or   SO with small 4 and 2⁻

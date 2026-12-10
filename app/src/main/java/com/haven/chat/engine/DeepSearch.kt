@@ -1,6 +1,6 @@
 // =====================================================================
 // DeepSearch.kt  (app/src/main/java/com/haven/chat/engine/)   NEW in Phase 4, step 7
-// WHAT: HEAVY SEARCH: the tool "deep_search_memory" that Gemma can call when
+// WHAT: HEAVY SEARCH: the tool "deep_search_memory" that Model can call when
 //       the quick keyword search (search_memory) finds nothing, finds too
 //       much, or the question is vague. It understands MEANING, not only
 //       words: "what database did I pick?" can find a memory that says
@@ -8,8 +8,8 @@
 //
 // THE PIPELINE (the user's design, "Phase 3 retrieval" of the memory
 //   architecture), done inside ONE tool call:
-//     1) Gemma calls the tool with a short query in plain words.
-//     2) Gemma is UNLOADED and the EMBEDDER (bge-m3) is loaded
+//     1) Model calls the tool with a short query in plain words.
+//     2) Model is UNLOADED and the EMBEDDER (bge-m3) is loaded
 //        (EngineManager.SearchSwap does the swapping).
 //     3) The query is embedded: one vector of 1024 numbers.
 //     4) The vector is compared with the saved vector of every memory
@@ -19,21 +19,21 @@
 //        each candidate TOGETHER and gives an exact relevance score. This is
 //        the slow part (one pass per candidate).
 //     6) The best TOP_RESULTS (3) memories are written as the result text
-//        (same layout as the quick search) and given back to Gemma.
-//     7) EngineManager frees the reranker and loads Gemma AGAIN; Gemma reads
+//        (same layout as the quick search) and given back to Model.
+//     7) EngineManager frees the reranker and loads Model AGAIN; Model reads
 //        the conversation again and writes the answer.
 //   Nothing in the database is changed by a search.
 //
 // WHEN IT WORKS: only for memories that HAVE a vector (MemoryIndexer makes
 //   them, using the same embedding model that is chosen now). If there are
-//   none yet, Gemma is told so plainly.
+//   none yet, Model is told so plainly.
 //
 // WHEN SOMETHING IS MISSING it still tries to help:
 //   - reranker file missing or not loadable: the closest memories by vector
 //     alone are used (still good, less exact);
 //   - the reranking takes too long (RERANK_TIME_LIMIT_MS): it stops and
 //     uses the scores it has;
-//   - an embedder problem: Gemma is told the deep search is not available
+//   - an embedder problem: Model is told the deep search is not available
 //     and may use search_memory instead.
 //
 // AFTER STEP 7 (marked "STOP FIX"): THE STOP BUTTON WORKS HERE.
@@ -45,7 +45,7 @@
 //     - after the query was embedded (before the reranker is loaded),
 //     - between two reranker passes.
 //   When it ends early it returns a short text. EngineManager sees Stop and
-//   does not ask Gemma to continue; it only loads Gemma AGAIN (that step
+//   does not ask Model to continue; it only loads Model AGAIN (that step
 //   cannot be skipped: the app needs the model back).
 //
 // TRIAL AND ERROR: the numbers that decide quality and speed are constants
@@ -56,7 +56,7 @@
 //   touches the screen. Database reads use runBlocking, which is also fine
 //   on that thread.
 //
-// NEVER CRASHES: every problem becomes a plain-words text for Gemma.
+// NEVER CRASHES: every problem becomes a plain-words text for Model.
 // =====================================================================
 package com.haven.chat.engine
 
@@ -88,7 +88,7 @@ class DeepSearch(
     )
 
     /**
-     * One deep search. Returns the text that Gemma reads. Called by the
+     * One deep search. Returns the text that Model reads. Called by the
      * engine on its worker thread, with the swap handle.
      */
     fun run(
@@ -240,7 +240,7 @@ class DeepSearch(
     // Step 4: the result text
     // -----------------------------------------------------------------
 
-    // The best memories as Gemma reads them (same layout as the quick
+    // The best memories as Model reads them (same layout as the quick
     // search), while they fit the token budget (the first one always shows).
     private fun formatResult(
         best: List<MemoryEntity>,
@@ -268,7 +268,7 @@ class DeepSearch(
     }
 
     // -----------------------------------------------------------------
-    // Reading Gemma's call
+    // Reading Model's call
     // -----------------------------------------------------------------
 
     // The query out of {"query": "..."}. Forgiving: other key names work,
@@ -297,7 +297,7 @@ class DeepSearch(
     }
 
     companion object {
-        // The name Gemma calls (the quick search names it in its hints).
+        // The name Model calls (the quick search names it in its hints).
         const val TOOL_NAME = MemorySearch.DEEP_TOOL_NAME
 
         // The description matters a lot for a small model: when to use it,
@@ -312,7 +312,7 @@ class DeepSearch(
         const val TOOL_PARAMETERS_JSON =
             """{"type":"object","properties":{"query":{"type":"string","description":"what to look for, as a short phrase or sentence in plain words"}},"required":["query"]}"""
 
-        // STOP FIX: what the tool returns when the user pressed Stop. (Gemma is
+        // STOP FIX: what the tool returns when the user pressed Stop. (Model is
         // not asked to continue after Stop, so this text is only for the record.)
         private const val STOPPED_TEXT = "The user pressed Stop. The search was cancelled."
 
@@ -321,7 +321,7 @@ class DeepSearch(
         // How many memories the vector search hands to the reranker.
         const val CANDIDATES = 50
 
-        // How many memories (best first) Gemma gets back at most.
+        // How many memories (best first) Model gets back at most.
         const val TOP_RESULTS = 3
 
         // The reranker stops after this many milliseconds and uses the scores
@@ -337,7 +337,7 @@ class DeepSearch(
         private const val PER_ENTRY_OVERHEAD = 8
 
         /**
-         * Can the deep search be offered to Gemma? Both model files must
+         * Can the deep search be offered to Model? Both model files must
          * exist. (The vectors are checked separately, by counting them.)
          */
         fun filesReady(embedderPath: String, rerankerPath: String): Boolean =

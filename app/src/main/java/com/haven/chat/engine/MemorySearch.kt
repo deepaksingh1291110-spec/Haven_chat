@@ -1,26 +1,26 @@
 // =====================================================================
 // MemorySearch.kt  (app/src/main/java/com/haven/chat/engine/)   NEW in Phase 4, step 6
-// WHAT: The heart of "LIGHT SEARCH". When the user asks Gemma something
+// WHAT: The heart of "LIGHT SEARCH". When the user asks Model something
 //       about their own past ("what did I decide about my app database?"),
-//       Gemma can call a TOOL named search_memory with a few keywords.
+//       Model can call a TOOL named search_memory with a few keywords.
 //       This file holds everything about that tool:
 //         1) the DEFINITION of the tool (name, description, parameters) that
-//            Gemma gets to read,
-//         2) reading the keywords out of Gemma's call (JSON),
+//            Model gets to read,
+//         2) reading the keywords out of Model's call (JSON),
 //         3) the keyword MATCHING over the saved memories,
-//         4) the RESULT TEXT that Gemma reads back: the NUMBER of matches,
+//         4) the RESULT TEXT that Model reads back: the NUMBER of matches,
 //            and the matches themselves while they fit a small token budget.
 //       It is plain Kotlin text work: no database, no engine inside. The
 //       memories are handed in as a list, and the token counter is handed
 //       in as a function, so EngineManager / ChatViewModel do the wiring.
 //
-// WHY "LIGHT": no search models are loaded and Gemma stays in memory. A
+// WHY "LIGHT": no search models are loaded and Model stays in memory. A
 //   keyword match over a few hundred short memories takes milliseconds.
 //   (Heavy search with bge-m3 and a reranker is the deep_search_memory tool,
 //   see DeepSearch.kt; this file only mentions it in its hints.)
 //
 // WHAT GEMMA SEES (the user's idea: "show the number of results, and if the
-//   result tokens are few, Gemma can read them"):
+//   result tokens are few, Model can read them"):
 //     Found 7 saved memories (most relevant first):
 //     [1] 19 Nov 2026
 //     User said: ...
@@ -30,26 +30,26 @@
 //     Showing the 3 most relevant of 7. 4 more matched but are not shown.
 //     If these do not answer the question, call search_memory again with
 //     more specific keywords.
-//   The budget is counted with Gemma's own tokenizer (exact), and it is kept
+//   The budget is counted with Model's own tokenizer (exact), and it is kept
 //   small (see tokenBudget) so the answer still has room in the context.
 //
 // HOW MATCHING WORKS (simple on purpose):
-//   - Gemma's keywords are cut into single lowercase words. Tiny filler
+//   - Model's keywords are cut into single lowercase words. Tiny filler
 //     words ("the", "my", "user"...) are dropped.
 //   - A memory matches when its TAGS, its question or its answer CONTAINS the
 //     word (so "counter" also finds "counters"). With 3 or more words, at
 //     least 2 different words must match (this keeps the weak matches out);
 //     with 1 or 2 words, 1 is enough.
 //   - Ranking: a word found in the TAGS counts 3 (the tags are the search
-//     keywords Gemma wrote when the memory was saved), in the question 2,
+//     keywords Model wrote when the memory was saved), in the question 2,
 //     only in the answer 1. Higher score first, newer first on a tie.
 //
 // STEP 7 CHANGES (marked "STEP 7"):
 //   - The TAGS of a memory are searched (and ranked highest) and shown to
-//     Gemma. Memories from before step 7 have no tags and are matched by
+//     Model. Memories from before step 7 have no tags and are matched by
 //     their question and answer as before.
 //   - When the deep search tool is available (heavy search is ON), the hints
-//     at the end of a result tell Gemma it may call deep_search_memory
+//     at the end of a result tell Model it may call deep_search_memory
 //     (DEEP_TOOL_NAME) when the quick search finds nothing or too much.
 //     run() and formatResult() have a new parameter "deepAvailable" for
 //     that; its default is false, so older calls work unchanged.
@@ -71,7 +71,7 @@ import java.util.Locale
 object MemorySearch {
 
     // -----------------------------------------------------------------
-    // 1) THE TOOL DEFINITION (what Gemma reads)
+    // 1) THE TOOL DEFINITION (what Model reads)
     // -----------------------------------------------------------------
 
     const val TOOL_NAME = "search_memory"
@@ -110,7 +110,7 @@ object MemorySearch {
     // Every entry costs a few extra tokens for line breaks and markers.
     private const val PER_ENTRY_OVERHEAD = 8
 
-    // One memory is cut to these lengths when it is shown to Gemma. (The
+    // One memory is cut to these lengths when it is shown to Model. (The
     // saved memory itself is never changed.)
     private const val MAX_QUESTION_CHARS = 300
     private const val MAX_ANSWER_CHARS = 600
@@ -147,7 +147,7 @@ object MemorySearch {
     // -----------------------------------------------------------------
 
     /**
-     * Reads the keywords out of the arguments of Gemma's tool call, for
+     * Reads the keywords out of the arguments of Model's tool call, for
      * example {"keywords": ["counter", "timing error"]}, and returns single
      * lowercase words: ["counter", "timing", "error"].
      * Forgiving: a plain text instead of an array, other key names
@@ -225,21 +225,21 @@ object MemorySearch {
     }
 
     // -----------------------------------------------------------------
-    // 4) THE RESULT TEXT (what Gemma reads back)
+    // 4) THE RESULT TEXT (what Model reads back)
     // -----------------------------------------------------------------
 
     /**
-     * Builds the text that is given back to Gemma as the tool result.
+     * Builds the text that is given back to Model as the tool result.
      *   hits           the matches, best first (from search())
      *   words          the keywords that were used (shown when nothing matched)
      *   tokenBudget    how many tokens the text may use (see tokenBudget())
-     *   countTokens    counts the tokens of a text with Gemma's own tokenizer
+     *   countTokens    counts the tokens of a text with Model's own tokenizer
      *   deepAvailable  STEP 7: true when the deep search tool exists; the hints
      *                  then also name it
      *
      * It always says HOW MANY memories matched. It then adds the memories,
      * best first, while they fit the budget (at least the first one is
-     * always shown). If some are left out, it says how many and tells Gemma
+     * always shown). If some are left out, it says how many and tells Model
      * it may search again with narrower keywords.
      */
     fun formatResult(
@@ -326,7 +326,7 @@ object MemorySearch {
     // -----------------------------------------------------------------
 
     /**
-     * One memory as Gemma reads it. Public, because the deep search shows
+     * One memory as Model reads it. Public, because the deep search shows
      * its results in the same way:
      *   [1] 19 Nov 2026
      *   User said: ...

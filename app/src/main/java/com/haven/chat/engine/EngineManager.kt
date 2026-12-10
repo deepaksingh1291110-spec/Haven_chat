@@ -623,7 +623,7 @@ object EngineManager {
                 if (rc == 0) {
                     null
                 } else {
-                    "Gemma could not be loaded again after the search (code $rc). " +
+                    "Model could not be loaded again after the search (code $rc). " +
                             b.lastLog().takeLast(150).trim()
                 }
             }
@@ -677,9 +677,9 @@ object EngineManager {
     ) {
         if (state != State.READY) {
             val msg = when (state) {
-                State.THINKING -> "Gemma is still answering."
-                State.NAMING -> "Gemma is still naming the chat. Try again in a moment."
-                State.MEMORIZING -> "Gemma is still saving memories. Try again in a moment."
+                State.THINKING -> "Model is still answering."
+                State.NAMING -> "Model is still naming the chat. Try again in a moment."
+                State.MEMORIZING -> "Model is still saving memories. Try again in a moment."
                 else -> "No model is loaded. Open Settings and tap Load Model."
             }
             onDone(Result("", "", null, null, false, msg))
@@ -815,7 +815,7 @@ object EngineManager {
                         gaveUp ->
                             Result(
                                 "", "", null, null, false,
-                                "Gemma kept searching your memories without giving an answer. Try asking again."
+                                "Model kept searching your memories without giving an answer. Try asking again."
                             )
                         usingLiteRt -> {
                             val m = Regex("~(\\d+) tokens ([0-9.]+) t/s").find(stats)
@@ -961,7 +961,7 @@ object EngineManager {
             State.NOT_LOADED, State.ERROR ->
                 "No model is loaded. Open Settings and tap Load Model."
             else ->
-                "Gemma is busy. Try again in a moment."
+                "Model is busy. Try again in a moment."
         }
     }
 

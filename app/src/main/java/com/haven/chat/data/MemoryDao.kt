@@ -7,7 +7,7 @@
 //         - read / move / remove the "last-done marker" of a chat,
 //         - save a batch of new memories AND the marker together,
 //         - (step 6) give me ALL memories once, and how many there are,
-//           for the keyword search that Gemma can use,
+//           for the keyword search that Model can use,
 //         - (step 7) save, read and find the search VECTORS of the memories.
 // HOW:  Same as ChatDao.kt: we write the SQL line (@Query) or the label
 //       (@Insert) and Room writes the real code at build time (KSP). The
@@ -39,7 +39,7 @@
 //   - "Delete all" also keeps the markers, for the same reason.
 //
 // PHASE 4, STEP 6 (marked "STEP 6"): getAllMemories() and getCount(). The
-//   keyword search itself is NOT SQL: Gemma's keywords are different every
+//   keyword search itself is NOT SQL: Model's keywords are different every
 //   time, and there are only a few hundred or thousand short memories, so
 //   MemorySearch.kt (a plain Kotlin file) scores them in memory. The DAO
 //   only has to hand over the rows.
@@ -93,7 +93,7 @@ abstract class MemoryDao {
     abstract suspend fun getAllMemories(): List<MemoryEntity>
 
     // STEP 6: how many memories there are, ONCE (not live). The chat uses it
-    // to decide whether Gemma gets the search tool at all (with no memories
+    // to decide whether Model gets the search tool at all (with no memories
     // there is nothing to search).
     @Query("SELECT COUNT(*) FROM memories")
     abstract suspend fun getCount(): Int

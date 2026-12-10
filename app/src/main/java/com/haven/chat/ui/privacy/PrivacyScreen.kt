@@ -1,12 +1,12 @@
 // =====================================================================
 // PrivacyScreen.kt  (app/src/main/java/com/haven/chat/ui/privacy/)   NEW in Phase 4
 // WHAT: The "Privacy & local data" screen. It shows the memories that
-//       Gemma saved about the user (the "fair notebook") and lets the
+//       Model saved about the user (the "fair notebook") and lets the
 //       user manage them:
 //         top bar:  [back]  Privacy & local data        [Delete all]
 //         card:     what this screen is, and how many memories there are
 //         cards:    one card per memory: date, the user's question, the
-//                   TAGS Gemma wrote for it, Gemma's final answer, and a
+//                   TAGS Model wrote for it, Model's final answer, and a
 //                   delete (trash) icon
 //         tap a card -> a dialog to EDIT the question, the answer and the tags
 //         trash icon -> asks "Delete this memory?" first
@@ -22,8 +22,8 @@
 //
 // STEP 7 CHANGES (marked "STEP 7"):
 //   - TAGS. Every memory card shows its tags (the 4 to 6 search keywords
-//     Gemma wrote), in the accent color, between the question and the
-//     answer. A memory without tags (saved before step 7, or Gemma gave
+//     Model wrote), in the accent color, between the question and the
+//     answer. A memory without tags (saved before step 7, or Model gave
 //     none) says "No tags" in gray. This is how the user checks and tunes
 //     the memory prompt: run "remember my personal things", then look here.
 //   - The edit dialog has a third box, "Tags", with the tags as text
@@ -178,7 +178,7 @@ fun PrivacyScreen(
                         text = "No memories yet.\n\n" +
                                 "In a chat, tap the bookmark icon at the top, or type " +
                                 "\"remember my personal things from this chat\". " +
-                                "Gemma then saves your personal messages here.",
+                                "Model then saves your personal messages here.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 8.dp)
@@ -302,9 +302,9 @@ private fun InfoCard(count: Int, loaded: Boolean) {
         Text("Saved memories", style = MaterialTheme.typography.titleMedium)
         Text(
             text = "Only your personal things are saved here: your question and " +
-                    "Gemma's final answer, word for word. They stay on this phone, " +
+                    "Model's final answer, word for word. They stay on this phone, " +
                     "and they stay even when a chat is deleted. " +
-                    "Each memory also has tags: short search keywords that Gemma wrote. " +
+                    "Each memory also has tags: short search keywords that Model wrote. " +
                     "Tap a memory to edit it.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -461,7 +461,7 @@ private fun EditDialog(
                     value = answer,
                     onValueChange = { answer = it },
                     modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Gemma's answer") },
+                    label = { Text("Model's answer") },
                     minLines = 3,
                     maxLines = 10
                 )

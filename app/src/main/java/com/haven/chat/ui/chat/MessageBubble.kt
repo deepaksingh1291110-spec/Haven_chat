@@ -14,7 +14,7 @@
 //     (bold, lists, code, ...) by MarkdownText (MarkdownText.kt). The
 //     text is redrawn while it streams in, so the formatting appears
 //     live.
-//   - While Gemma has not written anything yet, the bubble shows "...".
+//   - While Model has not written anything yet, the bubble shows "...".
 //   - The empty Text that was used as a spacer is now a real Spacer.
 //
 // COPY FIX (after Phase 3, marked "COPY"):
@@ -28,16 +28,16 @@
 //   2) A small copy icon sits at the end of the stats line of every
 //      finished answer. One tap copies the WHOLE answer, and the icon
 //      turns into a check mark for 1.5 seconds. What is copied is the
-//      answer as Gemma wrote it, in Markdown (so ** and ``` stay in it,
+//      answer as Model wrote it, in Markdown (so ** and ``` stay in it,
 //      which is what you want when you paste code).
 //   3) Code blocks get their own "Copy" button in MarkdownText.kt.
 //
 // CRASH FIX (marked "CRASH FIX"):
-//   Selecting text in the answer that Gemma is STILL WRITING crashed the
+//   Selecting text in the answer that Model is STILL WRITING crashed the
 //   app: the text changes many times a second and the selection points
 //   into text that no longer matches. Now MessageBubble() has a flag
 //   "selectable". ChatScreen sets it to false only for the LAST message
-//   while Gemma is busy. That bubble (answer and thinking text) is drawn
+//   while Model is busy. That bubble (answer and thinking text) is drawn
 //   without a SelectionContainer, so nothing can be selected and nothing
 //   can crash. All older messages stay selectable during streaming, and
 //   the new answer becomes selectable as soon as it is finished.
@@ -89,7 +89,7 @@ import kotlinx.coroutines.delay
 // PUBLIC entry point. The chat screen calls only this function.
 // It looks at who wrote the message and picks the right bubble.
 //
-// CRASH FIX: "selectable" is false ONLY for the answer that Gemma is still
+// CRASH FIX: "selectable" is false ONLY for the answer that Model is still
 // writing (ChatScreen decides). While text streams in, a selection would
 // point into text that keeps changing, and Compose can crash. When the
 // answer is finished, ChatScreen passes true and the text can be selected.

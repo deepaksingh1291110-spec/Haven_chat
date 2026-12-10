@@ -749,7 +749,7 @@ fun SettingsScreen(
                     SettingsCard(title = "Chat & memory") {
                         SwitchRow(
                             title = "Auto-name chats",
-                            description = "Gemma writes a short title after the first answer.",
+                            description = "Model writes a short title after the first answer.",
                             checked = draft.autoNameChats,
                             onCheckedChange = { draft = draft.copy(autoNameChats = it) }
                         )
@@ -840,7 +840,7 @@ fun SettingsScreen(
                             textStyle = MaterialTheme.typography.bodyMedium
                                 .copy(fontFamily = FontFamily.Monospace),
                             supportingText = {
-                                Text("The answer ends when Gemma writes this text. Empty = none.")
+                                Text("The answer ends when Model writes this text. Empty = none.")
                             }
                         )
 

@@ -4,9 +4,9 @@
 //       for ONE chat, from start to end:
 //         1) read the chat's "last-done marker" (how far it was already read),
 //         2) load the messages that are NEWER than the marker,
-//         3) pair every USER message with the FINAL ANSWER Gemma gave to it,
+//         3) pair every USER message with the FINAL ANSWER Model gave to it,
 //         4) cut the user messages into batches of up to 5,
-//         5) for each batch: ask Gemma "which of these are personal, and
+//         5) for each batch: ask Model "which of these are personal, and
 //            which 4 to 6 tags describe each one?"
 //            (EngineManager.classifyBatch + MemoryPrompts.kt),
 //         6) copy the personal questions and their saved final answers,
@@ -15,14 +15,14 @@
 //            (MemoryRepository.saveBatch).
 //
 // THE MOST IMPORTANT RULES:
-//   - Gemma only DECIDES and TAGS (it answers with numbers and tags).
-//     Nothing else Gemma writes is ever saved. The saved question and
+//   - Model only DECIDES and TAGS (it answers with numbers and tags).
+//     Nothing else Model writes is ever saved. The saved question and
 //     answer are copied from the chat database, so nothing can be invented
 //     or rewritten.
 //   - The answer that is saved is the FINAL answer only. The thinking text
 //     is stored in another column and never touched here.
 //   - The marker moves ONLY after a batch was understood AND saved. If
-//     anything fails (Gemma's reply is not understood, the engine reports a
+//     anything fails (Model's reply is not understood, the engine reports a
 //     problem, the user cancels, the app is killed), the marker stays where
 //     it was, so the next run continues from there and nothing is lost.
 //   - The result tells the caller clearly whether the job is COMPLETE.
@@ -50,9 +50,9 @@
 //
 // STEP 7 CHANGES (marked "STEP 7"):
 //   - BATCHES OF 5 (MemoryPrompts.BATCH_SIZE) instead of 15.
-//   - TAGS: Gemma's reply now holds, for every personal message, its number
+//   - TAGS: Model's reply now holds, for every personal message, its number
 //     and its tags (reply.items). The tags are saved with the memory
-//     (NewMemory.tags). A message that Gemma gave no tags is still saved,
+//     (NewMemory.tags). A message that Model gave no tags is still saved,
 //     just without tags.
 //   - run() has a new parameter "extractionPrompt": the system prompt for
 //     the classifier, taken from Settings (the user can edit it there). It
@@ -108,7 +108,7 @@ class MemoryExtractor(
     private val memories: MemoryRepository
 ) {
 
-    // One user message together with Gemma's final answer to it.
+    // One user message together with Model's final answer to it.
     //   message  the user's message (real database id, text, date)
     //   answer   the final answer text, or null if there is none
     //   endId    the id of the LAST message that belongs to this pair (the
@@ -125,7 +125,7 @@ class MemoryExtractor(
 
     /**
      * Asks the running job to stop. Safe to call any time. The batch that
-     * Gemma is reading right now is interrupted; what was saved by earlier
+     * Model is reading right now is interrupted; what was saved by earlier
      * batches stays saved.
      */
     fun cancel() {
@@ -148,7 +148,7 @@ class MemoryExtractor(
      *   systemPrompt    the user's normal system prompt
      *   chatThinking    the normal thinking setting
      *   restoreHistory  gives the messages of the chat that must be in
-     *                   Gemma's head afterwards, oldest first. It is called
+     *                   Model's head afterwards, oldest first. It is called
      *                   at the END of the job on the main thread. Return an
      *                   EMPTY list when the chat is going to be deleted.
      */
@@ -205,7 +205,7 @@ class MemoryExtractor(
         val entries = pairUp(messages)
 
         // Only assistant messages or empty texts after the marker: there is
-        // nothing to ask Gemma. Move the marker to the end, so they are not
+        // nothing to ask Model. Move the marker to the end, so they are not
         // looked at again.
         if (entries.isEmpty()) {
             val added = memories.saveBatch(chatId, emptyList(), messages.last().id)
@@ -221,9 +221,9 @@ class MemoryExtractor(
         for ((index, batch) in batches.withIndex()) {
             if (cancelRequested) return MemoryJobResult(false, true, saved, null)
 
-            // 5) Ask Gemma which messages of this batch are personal, and
+            // 5) Ask Model which messages of this batch are personal, and
             //    for the tags of each. Only the user's texts are sent,
-            //    never Gemma's answers.
+            //    never Model's answers.
             val batchMessage = MemoryPrompts.buildBatchMessage(batch.map { it.message.text })
             val reply = classify(batchMessage, batch.size, memoryThinking, extractionPrompt)
 
@@ -234,7 +234,7 @@ class MemoryExtractor(
             // The marker does NOT move, so nothing is lost.
             val personal = reply.items
                 ?: return fail(
-                    "Gemma's reply could not be understood. Nothing was lost; try again.",
+                    "Model's reply could not be understood. Nothing was lost; try again.",
                     saved
                 )
 

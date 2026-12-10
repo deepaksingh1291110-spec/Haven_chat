@@ -10,7 +10,7 @@ package com.haven.chat.data
 // Who wrote a message. An "enum" is a fixed list of allowed values.
 enum class Role {
     USER,       // you (blue bubble on the right)
-    ASSISTANT   // Gemma, the AI (dark bubble on the left)
+    ASSISTANT   // Model, the AI (dark bubble on the left)
 }
 
 // ONE message in a chat.

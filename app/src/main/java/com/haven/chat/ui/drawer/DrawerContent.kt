@@ -19,16 +19,16 @@
 //   - The "..." on every chat is now a real menu: Rename and Delete.
 //       Rename -> small dialog with a text box.
 //       Delete -> asks "Are you sure?" first (it cannot be undone).
-//     Delete is switched off while Gemma is busy.
+//     Delete is switched off while Model is busy.
 //   - UI FIX: the search box is now exactly as tall as the "New chat"
 //     button (48 dp, same rounded shape). Material's TextField has a fixed
 //     minimum height of 56 dp that cannot be made smaller, so the search
 //     box is built by hand with BasicTextField.
 //   - Texts for an empty list: "No chats yet" and "No chats found".
-//   - A small hint is shown while Gemma is busy (switching or deleting
+//   - A small hint is shown while Model is busy (switching or deleting
 //     chats waits until it is done).
 //   - HARDWARE CARD IS NOW REAL (step 8): it shows the chip name, the CPU
-//     features that speed up Gemma (NEON, DOTPROD, I8MM...) and how many
+//     features that speed up Model (NEON, DOTPROD, I8MM...) and how many
 //     of the phone's cores are used. The facts come from HardwareInfo.kt.
 //     No new parameters are needed: the card reads them once by itself.
 //
@@ -36,7 +36,7 @@
 //   Step 4 - DELETE ASKS ABOUT MEMORIES FIRST.
 //   The delete dialog now has THREE buttons:
 //     1) "Save personal things, then delete"  -> onSaveAndDeleteChat(id)
-//        Gemma first finds the personal things in the chat and saves them
+//        Model first finds the personal things in the chat and saves them
 //        as memories; the chat is deleted only when that worked.
 //     2) "Delete without saving"              -> onDeleteChat(id)
 //        The old behaviour: the chat and its messages are deleted at once.
@@ -133,7 +133,7 @@ fun DrawerContent(
     currentChatId: Long?,                // PHASE 3: the open chat (highlighted), or null
     query: String,                       // PHASE 3: text in the search box
     onQueryChange: (String) -> Unit,     // PHASE 3: the user typed in the search box
-    engineBusy: Boolean,                 // PHASE 3: Gemma is loading / answering / naming
+    engineBusy: Boolean,                 // PHASE 3: Model is loading / answering / naming
     threads: Int,                        // CPU threads shown in Hardware Status
     onNewChatClick: () -> Unit,
     onChatClick: (Long) -> Unit,         // gives the id of the tapped chat
@@ -209,7 +209,7 @@ fun DrawerContent(
             // PHASE 3: hint while the engine is busy.
             if (engineBusy) {
                 Text(
-                    text = "Gemma is busy. Opening, switching and deleting chats works again when it is done.",
+                    text = "Model is busy. Opening, switching and deleting chats works again when it is done.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 12.dp)
@@ -304,7 +304,7 @@ fun DrawerContent(
                 Text(
                     "\"${chat.title}\" and all its messages will be deleted from " +
                             "this phone. This cannot be undone.\n\n" +
-                            "Gemma can first save the personal things from this chat " +
+                            "Model can first save the personal things from this chat " +
                             "as memories. Saved memories stay even after the chat is deleted."
                 )
             },
@@ -479,7 +479,7 @@ private fun ChatRow(
                                    else MaterialTheme.colorScheme.error
                         )
                     },
-                    enabled = !engineBusy,                 // not while Gemma is busy
+                    enabled = !engineBusy,                 // not while Model is busy
                     onClick = {
                         menuOpen = false
                         onDeleteClick()
@@ -531,7 +531,7 @@ private fun RenameDialog(
 // The rounded card with 3 lines of hardware info.
 // PHASE 3 (step 8): the values are REAL now.
 //   CPU             the chip name of this phone
-//   Instruction Set the CPU features that make Gemma faster
+//   Instruction Set the CPU features that make Model faster
 //   Threading       "threads in use of cores available", e.g. "4 of 8 cores"
 // ---------------------------------------------------------------------
 @Composable

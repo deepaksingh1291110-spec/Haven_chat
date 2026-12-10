@@ -1,7 +1,7 @@
 package com.haven.chat
 
 /**
- * Receives Gemma's reply piece by piece while it is written.
+ * Receives Model's reply piece by piece while it is written.
  * kind is ANSWER (text for the user) or THINKING (thinking text).
  * Return false to stop generating.
  */
@@ -14,7 +14,7 @@ interface ChatListener {
     }
 }
 
-/** A tool Gemma wants to call. argumentsJson is the arguments as JSON text. */
+/** A tool Model wants to call. argumentsJson is the arguments as JSON text. */
 data class ToolCall(val id: String, val name: String, val argumentsJson: String)
 
 /**
@@ -40,7 +40,7 @@ data class ToolCall(val id: String, val name: String, val argumentsJson: String)
  *   Three new functions, the Kotlin side of three new C++ functions:
  *     setSampling(...)      how the next word is chosen (temperature, top-k,
  *                           top-p, min-p, repeat penalty, seed)
- *     setStopSequence(...)  a text that ends the answer when Gemma writes it
+ *     setStopSequence(...)  a text that ends the answer when Model writes it
  *     modelInfo()           facts that the GGUF file contains (name,
  *                           architecture, longest trained context, thinking
  *                           mode, recommended sampling values if present)
@@ -71,8 +71,8 @@ class LlamaBridge {
     external fun resetChat(systemPrompt: ByteArray)
 
     /**
-     * Sends one user message (UTF-8 bytes) and streams Gemma's reply to listener.
-     * With an empty userText nothing is added: Gemma continues after a tool result.
+     * Sends one user message (UTF-8 bytes) and streams Model's reply to listener.
+     * With an empty userText nothing is added: Model continues after a tool result.
      * Returns a stats line, or text starting with "ERROR:".
      * Afterwards use lastAnswer(), lastThinking() and lastToolCalls().
      */
@@ -92,11 +92,11 @@ class LlamaBridge {
 
     // ---------------------------------------------------------------- tools and history
 
-    /** Removes all tools. Without tools Gemma just chats. */
+    /** Removes all tools. Without tools Model just chats. */
     external fun clearTools()
 
     /**
-     * Adds a tool Gemma may call. parametersJson is a JSON schema, for example
+     * Adds a tool Model may call. parametersJson is a JSON schema, for example
      * {"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}
      */
     external fun addTool(name: String, description: ByteArray, parametersJson: ByteArray)
@@ -111,7 +111,7 @@ class LlamaBridge {
 
     /**
      * Counts EXACTLY how many tokens a text has for the loaded main model
-     * (Gemma's own tokenizer). Text is UTF-8 bytes.
+     * (Model's own tokenizer). Text is UTF-8 bytes.
      * Returns -1 when no model is loaded (the caller then uses a safe guess).
      * WHY: when an old chat is opened, the app adds old messages newest to
      * oldest until the context window is full. It needs exact sizes.
@@ -208,7 +208,7 @@ class LlamaBridge {
     /** The thinking text of the last generate(). */
     fun lastThinking(): String = String(lastReasoning(), Charsets.UTF_8)
 
-    /** The tools Gemma wants to call after the last generate() (usually none or one). */
+    /** The tools Model wants to call after the last generate() (usually none or one). */
     fun lastToolCalls(): List<ToolCall> {
         val out = ArrayList<ToolCall>()
         for (i in 0 until toolCallCount()) {
@@ -248,13 +248,13 @@ class LlamaBridge {
     // collected is thrown away by the next loadModel() or unload().
     //
     // Typical order for a deep search (all calls from the one engine thread):
-    //   unload()                               Gemma goes away (the chat is kept)
+    //   unload()                               Model goes away (the chat is kept)
     //   prefetchAux(reranker)                  the reranker starts loading in the background
     //   loadAux(embedder) + embed(...)         the embedder works meanwhile
     //   finishAux()                            the embedder goes, the reranker is active
-    //   prefetchMain(gemma)                    Gemma starts loading in the background
+    //   prefetchMain(gemma)                    Model starts loading in the background
     //   rerankScore(...) many times            the reranker works meanwhile
-    //   unloadAux() + finishMain()             the reranker goes, Gemma is the main model again
+    //   unloadAux() + finishMain()             the reranker goes, Model is the main model again
 
     /**
      * Starts loading a SEARCH model in the background and returns at once.
@@ -274,8 +274,8 @@ class LlamaBridge {
     external fun finishAux(): Int
 
     /**
-     * Starts loading the MAIN model (Gemma) in the background and returns at once.
-     * The conversation and the tools were kept while Gemma was away.
+     * Starts loading the MAIN model (Model) in the background and returns at once.
+     * The conversation and the tools were kept while Model was away.
      * Returns 0 = started, 4 = the main model is already loaded, 5 = a background
      * load is already running.
      */

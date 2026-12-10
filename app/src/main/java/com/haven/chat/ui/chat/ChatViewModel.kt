@@ -359,7 +359,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         if (working || EngineManager.isBusy) {
             memoryJob = MemoryJobUi(
                 running = false,
-                message = "Gemma is busy. Try again in a moment."
+                message = "Model is busy. Try again in a moment."
             )
             return
         }
@@ -382,7 +382,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         if (working || EngineManager.isBusy) {
             memoryJob = MemoryJobUi(
                 running = false,
-                message = "Gemma is busy. Try again in a moment. The chat was not deleted."
+                message = "Model is busy. Try again in a moment. The chat was not deleted."
             )
             return
         }

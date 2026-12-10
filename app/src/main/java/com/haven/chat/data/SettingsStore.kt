@@ -20,7 +20,7 @@
 //       stopSequence, autoNameChats, maxReplyTokens (the longest reply,
 //       typed by the user; added after Phase 3), memoryThinking
 //       (PHASE 4: does the memory extraction use thinking?), memorySearch
-//       (STEP 6: may Gemma search the saved memories?) and, STEP 7, the
+//       (STEP 6: may Model search the saved memories?) and, STEP 7, the
 //       heavy search settings: heavySearch, embedderPath, rerankerPath,
 //       and memoryPrompt.
 //
@@ -29,9 +29,9 @@
 // updates never breaks old saved data.
 //
 // PHASE 4 CHANGES (marked "PHASE 4", "STEP 6" and "STEP 7"):
-//   - memoryThinking (key "memory_thinking"): whether Gemma uses thinking
+//   - memoryThinking (key "memory_thinking"): whether Model uses thinking
 //     when it looks for the personal messages of a chat. Default ON.
-//   - memorySearch (key "memory_search"): whether Gemma gets the
+//   - memorySearch (key "memory_search"): whether Model gets the
 //     search_memory tool in a chat. Default ON.
 //   - STEP 7, heavy search:
 //       heavySearch  (key "heavy_search")  the main switch. Default OFF.
@@ -50,7 +50,7 @@
 //   file). Both files go together.
 //
 // PARAMS CHANGES (marked "PARAMS"): INFERENCE PARAMETERS.
-//   Seven new saved values for HOW Gemma picks its next word:
+//   Seven new saved values for HOW Model picks its next word:
 //       samplingCustom (key "sampling_custom")  false (default) = use the
 //                      model's own recommended values if its file has them,
 //                      otherwise the built-in ones; true = use the numbers

@@ -13,7 +13,7 @@
 //   - lastMemorizedMessageId(): where the extraction must continue
 //   - removeMarker(): called when a chat is deleted
 //   - (step 6) allMemories() and count(): what the keyword search for
-//     Gemma needs
+//     Model needs
 //   - (step 7) the VECTORS for heavy search: which memories still need one,
 //     save them, read them all back, and fetch the memories behind the best
 //     vectors
@@ -35,7 +35,7 @@
 //   memory search or in the vector making can never crash a chat answer.
 //
 // STEP 7 CHANGES (marked "STEP 7"):
-//   - NewMemory has the tags Gemma wrote; saveBatch() saves them as text.
+//   - NewMemory has the tags Model wrote; saveBatch() saves them as text.
 //   - updateMemory() has a version with tags. It goes through
 //     MemoryDao.editMemory(), which also drops the memory's vector (it
 //     would no longer match the new text). The old 3-parameter version is
@@ -58,15 +58,15 @@ import kotlinx.coroutines.flow.Flow
 // One NEW memory, as the extraction hands it over. The repository turns
 // it into a database row (MemoryEntity).
 //   question          the user's personal message, word for word
-//   answer            Gemma's FINAL answer to it (never the thinking text),
+//   answer            Model's FINAL answer to it (never the thinking text),
 //                     word for word. null = there was no saved answer.
 //   questionTime      when the user wrote the question (milliseconds since
 //                     1970). Comes from the saved message.
 //   questionMessageId the id of the question message in haven.db (a REAL
 //                     database id, never a temporary negative one). It stops
 //                     the same message from being saved twice.
-//   tags              STEP 7: the 4 to 6 tags Gemma wrote for the question
-//                     (may be empty if Gemma gave none).
+//   tags              STEP 7: the 4 to 6 tags Model wrote for the question
+//                     (may be empty if Model gave none).
 // ---------------------------------------------------------------------
 class NewMemory(
     val question: String,
@@ -114,7 +114,7 @@ class MemoryRepository(context: Context) {
     /**
      * ALL memories, once, newest first. The keyword search (MemorySearch.kt)
      * scores them in memory. Returns null when the database could not be
-     * read (then the search tells Gemma it could not look). Never throws.
+     * read (then the search tells Model it could not look). Never throws.
      */
     suspend fun allMemories(): List<MemoryEntity>? {
         return try {
@@ -126,7 +126,7 @@ class MemoryRepository(context: Context) {
 
     /**
      * How many memories are saved, once. 0 also when the database could not
-     * be read: then Gemma simply gets no search tool for that answer.
+     * be read: then Model simply gets no search tool for that answer.
      * Never throws.
      */
     suspend fun count(): Int {

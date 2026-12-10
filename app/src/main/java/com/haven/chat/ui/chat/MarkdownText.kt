@@ -11,7 +11,7 @@
  *
  *  WHY
  *  ---
- *  The AI model (Gemma) answers in Markdown, and it answers by STREAMING:
+ *  The AI model (Model) answers in Markdown, and it answers by STREAMING:
  *  the text grows a few characters at a time, and this function is called
  *  again and again. So the parser must work on INCOMPLETE Markdown:
  *      "**bold te"   -> shown exactly as "**bold te" (nothing disappears)
@@ -48,7 +48,7 @@
  *
  *  MATH (LaTeX) SUPPORT (added after Phase 3)
  *  ------------------------------------------
- *  Gemma writes math in LaTeX: $x^2$, $$\frac{a}{b}$$, \(..\), \[..\].
+ *  Model writes math in LaTeX: $x^2$, $$\frac{a}{b}$$, \(..\), \[..\].
  *  Two hooks turn it into readable text; the converter itself is in
  *  MathText.kt (latexToAnnotated, findInlineMath, detectMathBlock):
  *    - BLOCK parser:  a formula that fills whole lines ($$ ... $$ or

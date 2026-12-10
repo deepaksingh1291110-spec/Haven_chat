@@ -39,7 +39,7 @@
 //   changes the file name. Rules: letters, digits, space, dot, dash,
 //   underscore and brackets only (anything else becomes "_"), at most 80
 //   characters, always ends with ".gguf". Two models never share a name:
-//   "Gemma.gguf" imported twice becomes "Gemma (2).gguf".
+//   "Model.gguf" imported twice becomes "Model (2).gguf".
 //
 // NOTE FOR THE CALLER: a model's PATH is saved in the settings (main model,
 //   embedder, reranker). Renaming or deleting a model changes or removes its

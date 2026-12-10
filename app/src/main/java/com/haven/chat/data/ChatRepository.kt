@@ -43,7 +43,7 @@ import java.time.temporal.ChronoUnit
 // ---------------------------------------------------------------------
 // PHASE 4 (NEW): one SAVED message, as the memory extraction needs it.
 //   id         the real database id (never a temporary negative one)
-//   isUser     true = the user's message, false = Gemma's answer
+//   isUser     true = the user's message, false = Model's answer
 //   text       the visible text. For an answer this is the FINAL answer
 //              (the thinking text is not part of it).
 //   createdAt  when it was saved (milliseconds since 1970)
