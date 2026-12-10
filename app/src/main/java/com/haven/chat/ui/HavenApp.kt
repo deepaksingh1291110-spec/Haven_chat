@@ -34,6 +34,9 @@ import com.haven.chat.ui.chat.ChatViewModel
 import com.haven.chat.ui.drawer.DrawerContent
 import com.haven.chat.ui.models.ModelsScreen
 import com.haven.chat.ui.models.ModelsViewModel
+import com.haven.chat.ui.about.AboutScreen
+import com.haven.chat.ui.storage.StorageScreen
+import com.haven.chat.ui.storage.StorageViewModel
 import com.haven.chat.ui.privacy.PrivacyScreen
 import com.haven.chat.ui.privacy.PrivacyViewModel
 import com.haven.chat.ui.settings.SettingsScreen
@@ -45,6 +48,8 @@ private const val ROUTE_CHAT = "chat"
 private const val ROUTE_SETTINGS = "settings"
 private const val ROUTE_PRIVACY = "privacy"
 private const val ROUTE_MODELS = "models"
+private const val ROUTE_STORAGE = "storage"
+private const val ROUTE_ABOUT = "about"
 
 @Composable
 fun HavenApp() {
@@ -122,6 +127,14 @@ fun HavenApp() {
                                 scope.launch { drawerState.close() }
                                 navController.navigate(ROUTE_MODELS)
                             },
+                            onStorageClick = {
+                                scope.launch { drawerState.close() }
+                                navController.navigate(ROUTE_STORAGE)
+                            },
+                            onAboutClick = {
+                                scope.launch { drawerState.close() }
+                                navController.navigate(ROUTE_ABOUT)
+                            },
                             onCloseClick = {
                                 scope.launch { drawerState.close() }
                             }
@@ -191,6 +204,20 @@ fun HavenApp() {
                 onDeleteAll = { privacyViewModel.deleteAllMemories() },
                 onClearProblem = { privacyViewModel.clearProblem() }
             )
+        }
+
+        // ================= PAGE 5: STORAGE & CACHE =================
+        composable(ROUTE_STORAGE) {
+            val storageViewModel: StorageViewModel = viewModel()
+            StorageScreen(
+                vm = storageViewModel,
+                onBack = { navController.popBackStack() }
+            )
+        }
+
+        // ================= PAGE 6: ABOUT HAVEN =================
+        composable(ROUTE_ABOUT) {
+            AboutScreen(onBack = { navController.popBackStack() })
         }
 
         // ================= PAGE 4: MODEL MANAGEMENT =================

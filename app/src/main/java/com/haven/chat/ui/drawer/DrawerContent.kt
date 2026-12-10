@@ -143,6 +143,8 @@ fun DrawerContent(
     onSettingsClick: () -> Unit,
     onPrivacyClick: () -> Unit = {},     // PHASE 4: the "Privacy & local data" row was tapped
     onModelsClick: () -> Unit = {},      // MODELS: the "Model management" row was tapped
+    onStorageClick: () -> Unit = {},      // the "Storage & cache" row was tapped
+    onAboutClick: () -> Unit = {},        // the "About Haven" row was tapped
     onCloseClick: () -> Unit
 ) {
     // Group by section name ("Today", "Yesterday"...). Result: Map<name, list>.
@@ -270,8 +272,8 @@ fun DrawerContent(
             PreferenceRow(Icons.Outlined.Memory, "Model management", onModelsClick)
             // PHASE 4: this row works now (it opens the memories screen).
             PreferenceRow(Icons.Outlined.Shield, "Privacy & local data", onPrivacyClick)
-            PreferenceRow(Icons.Outlined.Storage, "Storage & cache") { /* TODO later */ }
-            PreferenceRow(Icons.Outlined.Info, "About Haven") { /* TODO later */ }
+            PreferenceRow(Icons.Outlined.Storage, "Storage & cache", onStorageClick)
+            PreferenceRow(Icons.Outlined.Info, "About Haven", onAboutClick)
             Spacer(Modifier.height(24.dp))
         }
     }
