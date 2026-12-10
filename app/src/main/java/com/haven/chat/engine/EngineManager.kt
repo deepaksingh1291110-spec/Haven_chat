@@ -52,7 +52,7 @@ object EngineManager {
     var errorMessage by mutableStateOf("")
         private set
 
-    var modelName by mutableStateOf("gemma")
+    var modelName by mutableStateOf("model")
         private set
 
     var answering by mutableStateOf(false)
